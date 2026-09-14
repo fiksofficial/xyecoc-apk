@@ -40,15 +40,14 @@ class MainActivity : ComponentActivity() {
             requestPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
 
-        // Start Foreground Service for instant notifications
-        val serviceIntent = android.content.Intent(this, com.xyecoc.mail.service.MailForegroundService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(serviceIntent)
-        } else {
-            startService(serviceIntent)
+        // Stop legacy Foreground Service if it was previously running
+        try {
+            val serviceIntent = android.content.Intent(this, com.xyecoc.mail.service.MailForegroundService::class.java)
+            stopService(serviceIntent)
+        } catch (_: Exception) {
         }
 
-        // Запуск фонового опроса почты (уведомления без сервера)
+        // Запуск фонового опроса почты через WorkManager (уведомления без сервера)
         // Интервал берётся из Remote Config (по умолчанию 5 минут)
         scheduleMailPolling()
 
@@ -74,6 +73,9 @@ class MainActivity : ComponentActivity() {
                 ) {
                     AppNavGraph()
 
+                    // Окно запроса разрешений (уведомления и фоновая работа)
+                    com.xyecoc.mail.ui.components.RequiredPermissionsDialog()
+
                     if (isUpdateRequired) {
                         val context = androidx.compose.ui.platform.LocalContext.current
                         androidx.compose.material3.AlertDialog(
@@ -96,25 +98,38 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun scheduleMailPolling() {
-        if (!RemoteConfigManager.pushPollEnabled) return
+        syncPeriodicWork(this)
+    }
 
-        val intervalMinutes = RemoteConfigManager.pollIntervalMinutes
-            .coerceAtLeast(15) // WorkManager минимум 15 минут
+    companion object {
+        fun syncPeriodicWork(context: android.content.Context) {
+            val prefs = com.xyecoc.mail.XyecocApp.instance.securePrefs
+            val isEnabled = prefs.getNotificationsEnabled()
+            val isRemoteEnabled = com.xyecoc.mail.util.RemoteConfigManager.pushPollEnabled
 
-        val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
-            .build()
+            if (!isEnabled || !isRemoteEnabled) {
+                androidx.work.WorkManager.getInstance(context).cancelUniqueWork("mail_poll")
+                return
+            }
 
-        val request = PeriodicWorkRequestBuilder<MailSyncWorker>(
-            intervalMinutes, TimeUnit.MINUTES
-        )
-            .setConstraints(constraints)
-            .build()
+            val userInterval = prefs.getPollInterval()
+            val intervalMinutes = userInterval.coerceAtLeast(15) // WorkManager минимум 15 минут
 
-        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
-            "mail_poll",
-            ExistingPeriodicWorkPolicy.UPDATE, // обновляет интервал если Remote Config поменялся
-            request
-        )
+            val constraints = androidx.work.Constraints.Builder()
+                .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                .build()
+
+            val request = androidx.work.PeriodicWorkRequestBuilder<com.xyecoc.mail.worker.MailSyncWorker>(
+                intervalMinutes, java.util.concurrent.TimeUnit.MINUTES
+            )
+                .setConstraints(constraints)
+                .build()
+
+            androidx.work.WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+                "mail_poll",
+                androidx.work.ExistingPeriodicWorkPolicy.UPDATE,
+                request
+            )
+        }
     }
 }

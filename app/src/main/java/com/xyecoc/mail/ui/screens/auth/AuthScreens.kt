@@ -21,6 +21,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xyecoc.mail.ui.viewmodel.AuthUiState
 import com.xyecoc.mail.ui.viewmodel.AuthViewModel
 
+import androidx.compose.ui.autofill.AutofillType
+import androidx.compose.ui.text.input.ImeAction
+import com.xyecoc.mail.util.autofillField
+import com.xyecoc.mail.util.AutofillUtils
+
 @Composable
 fun LoginScreen(
     onNavigateToRegister: () -> Unit,
@@ -29,13 +34,17 @@ fun LoginScreen(
     onLoginSuccess: () -> Unit,
     viewModel: AuthViewModel = viewModel()
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     val uiState by viewModel.uiState.collectAsState()
 
     LaunchedEffect(uiState) {
         when (val state = uiState) {
-            is AuthUiState.Success -> onLoginSuccess()
+            is AuthUiState.Success -> {
+                AutofillUtils.commit(context)
+                onLoginSuccess()
+            }
             is AuthUiState.Requires2FA -> onNavigateToTwoFactor(state.email, state.pass)
             else -> Unit
         }
@@ -69,8 +78,16 @@ fun LoginScreen(
                 onValueChange = { email = it },
                 label = { Text("Логин или E-mail") },
                 leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Email,
+                    imeAction = ImeAction.Next
+                ),
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .autofillField(
+                        autofillTypes = listOf(AutofillType.Username, AutofillType.EmailAddress)
+                    ) { email = it },
                 shape = RoundedCornerShape(12.dp)
             )
 
@@ -82,9 +99,16 @@ fun LoginScreen(
                 label = { Text("Пароль") },
                 leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
                 visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done
+                ),
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .autofillField(
+                        autofillTypes = listOf(AutofillType.Password)
+                    ) { password = it },
                 shape = RoundedCornerShape(12.dp)
             )
 
@@ -148,8 +172,11 @@ fun RegisterScreen(
     var passwordRepeat by remember { mutableStateOf("") }
     val uiState by viewModel.uiState.collectAsState()
 
+    val context = androidx.compose.ui.platform.LocalContext.current
+
     LaunchedEffect(uiState) {
         if (uiState is AuthUiState.Success) {
+            AutofillUtils.commit(context)
             onRegisterSuccess()
         }
     }
@@ -177,8 +204,18 @@ fun RegisterScreen(
                 onValueChange = { emailPrefix = it.filter { char -> char.isLetterOrDigit() || char == '.' } },
                 label = { Text("Логин (от 10 символов)") },
                 suffix = { Text("@xyecoc.com") },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Ascii,
+                    imeAction = ImeAction.Next
+                ),
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .autofillField(
+                        autofillTypes = listOf(AutofillType.NewUsername, AutofillType.Username)
+                    ) {
+                        emailPrefix = it.removeSuffix("@xyecoc.com").filter { char -> char.isLetterOrDigit() || char == '.' }
+                    },
                 shape = RoundedCornerShape(12.dp)
             )
 
@@ -189,8 +226,16 @@ fun RegisterScreen(
                 onValueChange = { password = it },
                 label = { Text("Пароль") },
                 visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Next
+                ),
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .autofillField(
+                        autofillTypes = listOf(AutofillType.NewPassword, AutofillType.Password)
+                    ) { password = it },
                 shape = RoundedCornerShape(12.dp)
             )
 
@@ -201,8 +246,16 @@ fun RegisterScreen(
                 onValueChange = { passwordRepeat = it },
                 label = { Text("Повторите пароль") },
                 visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done
+                ),
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .autofillField(
+                        autofillTypes = listOf(AutofillType.NewPassword, AutofillType.Password)
+                    ) { passwordRepeat = it },
                 shape = RoundedCornerShape(12.dp)
             )
 
@@ -290,8 +343,11 @@ fun TwoFactorScreen(
     var code by remember { mutableStateOf("") }
     val uiState by viewModel.uiState.collectAsState()
 
+    val context = androidx.compose.ui.platform.LocalContext.current
+
     LaunchedEffect(uiState) {
         if (uiState is AuthUiState.Success) {
+            AutofillUtils.commit(context)
             onSuccess()
         }
     }
@@ -325,8 +381,15 @@ fun TwoFactorScreen(
             onValueChange = { if (it.length <= 6) code = it },
             label = { Text("Код подтверждения") },
             singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            modifier = Modifier.fillMaxWidth(),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Number,
+                imeAction = ImeAction.Done
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .autofillField(
+                    autofillTypes = listOf(AutofillType.SmsOtpCode)
+                ) { code = it },
             shape = RoundedCornerShape(12.dp)
         )
 
@@ -384,7 +447,16 @@ fun ForgotPasswordScreen(
                 value = email,
                 onValueChange = { email = it },
                 label = { Text("Ваш email (@xyecoc.com)") },
-                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Email,
+                    imeAction = ImeAction.Next
+                ),
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .autofillField(
+                        autofillTypes = listOf(AutofillType.EmailAddress, AutofillType.Username)
+                    ) { email = it },
                 shape = RoundedCornerShape(12.dp)
             )
 
@@ -394,7 +466,16 @@ fun ForgotPasswordScreen(
                 value = reserveEmail,
                 onValueChange = { reserveEmail = it },
                 label = { Text("Резервный email (если привязан)") },
-                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Email,
+                    imeAction = ImeAction.Next
+                ),
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .autofillField(
+                        autofillTypes = listOf(AutofillType.EmailAddress)
+                    ) { reserveEmail = it },
                 shape = RoundedCornerShape(12.dp)
             )
 

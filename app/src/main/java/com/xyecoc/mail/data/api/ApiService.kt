@@ -43,16 +43,32 @@ class ApiService(
                 .build()
         }
 
-    suspend fun <T> request(payload: RequestPayload, typeToken: TypeToken<ApiResponse<T>>): ApiResponse<T> =
+    suspend fun <T> request(
+        payload: RequestPayload,
+        typeToken: TypeToken<ApiResponse<T>>,
+        canRetryAuth: Boolean = true
+    ): ApiResponse<T> =
         withContext(Dispatchers.IO) {
             val maxRetries = RemoteConfigManager.apiRetryCount.toInt().coerceIn(1, 5)
             var attempt = 0
             var lastError = "Network error"
 
+            // Автоматически подставляем актуальный токен, если он пуст
+            val effectiveToken = if (payload.token.isNotBlank()) {
+                payload.token
+            } else {
+                com.xyecoc.mail.XyecocApp.instance.securePrefs.getToken() ?: ""
+            }
+            val effectivePayload = if (payload.token != effectiveToken && effectiveToken.isNotBlank()) {
+                payload.copy(token = effectiveToken)
+            } else {
+                payload
+            }
+
             while (attempt < maxRetries) {
                 attempt++
                 try {
-                    val jsonBody = gson.toJson(payload)
+                    val jsonBody = gson.toJson(effectivePayload)
                     val request = Request.Builder()
                         .url(getEffectiveUrl())
                         .header("Cache-Control", "no-transform")
@@ -63,7 +79,20 @@ class ApiService(
                     val responseBody = response.body?.string() ?: ""
 
                     if (response.isSuccessful && responseBody.isNotBlank()) {
-                        return@withContext gson.fromJson<ApiResponse<T>>(responseBody, typeToken.type)
+                        val parsed = gson.fromJson<ApiResponse<T>>(responseBody, typeToken.type)
+                        
+                        // Проверяем ошибку авторизации или истечения токена (Разделы 4.2 и 4.3 API Reference)
+                        val msg = parsed.message?.lowercase() ?: ""
+                        val isAuthError = parsed.status == 0 && (msg.contains("authenticate") || msg.contains("expired"))
+                        if (isAuthError && canRetryAuth && effectivePayload.action != "refresh-token" && effectivePayload.action != "authorization") {
+                            Log.w("XyecocApi", "Token expired or auth error ($msg). Refreshing token...")
+                            val newToken = tryRefreshToken(effectiveToken)
+                            if (!newToken.isNullOrBlank()) {
+                                Log.d("XyecocApi", "Token refreshed successfully. Retrying request...")
+                                return@withContext request(effectivePayload.copy(token = newToken), typeToken, canRetryAuth = false)
+                            }
+                        }
+                        return@withContext parsed
                     } else {
                         lastError = "HTTP error: ${response.code}"
                     }
@@ -74,4 +103,33 @@ class ApiService(
             }
             ApiResponse(status = 0, message = lastError)
         }
+
+    private suspend fun tryRefreshToken(oldToken: String): String? = withContext(Dispatchers.IO) {
+        if (oldToken.isBlank()) return@withContext null
+        try {
+            val refreshPayload = RequestPayload(
+                service = "account",
+                action = "refresh-token",
+                data = mapOf("token" to oldToken)
+            )
+            val jsonBody = gson.toJson(refreshPayload)
+            val request = Request.Builder()
+                .url(getEffectiveUrl())
+                .post(jsonBody.toRequestBody(jsonMediaType))
+                .build()
+            val response = client.newCall(request).execute()
+            val body = response.body?.string() ?: ""
+            if (response.isSuccessful && body.isNotBlank()) {
+                val resp = gson.fromJson<ApiResponse<Any>>(body, object : TypeToken<ApiResponse<Any>>() {}.type)
+                val newToken = resp.extractToken()
+                if (resp.isSuccess() && !newToken.isNullOrBlank()) {
+                    com.xyecoc.mail.XyecocApp.instance.securePrefs.saveToken(newToken)
+                    return@withContext newToken
+                }
+            }
+        } catch (e: Exception) {
+            Log.e("XyecocApi", "Token refresh request failed", e)
+        }
+        null
+    }
 }

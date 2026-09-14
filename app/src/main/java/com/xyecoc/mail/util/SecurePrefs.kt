@@ -69,6 +69,22 @@ class SecurePrefs(context: Context) {
         return prefs.getString("theme_mode", "system") ?: "system"
     }
 
+    fun saveNotificationsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("notifications_enabled", enabled).apply()
+    }
+
+    fun getNotificationsEnabled(): Boolean {
+        return prefs.getBoolean("notifications_enabled", true)
+    }
+
+    fun savePollInterval(minutes: Long) {
+        prefs.edit().putLong("poll_interval_minutes", minutes).apply()
+    }
+
+    fun getPollInterval(): Long {
+        return prefs.getLong("poll_interval_minutes", 15L)
+    }
+
     fun clear() {
         prefs.edit().clear().apply()
         _tokenFlow.value = null

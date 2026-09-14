@@ -16,6 +16,11 @@ class MailSyncWorker(
 
     override suspend fun doWork(): Result {
         try {
+            val token = XyecocApp.instance.securePrefs.getToken()
+            if (token.isNullOrBlank()) {
+                return Result.success()
+            }
+
             val mailRepo = MailRepository()
             
             // Get local unread mails before fetch
@@ -30,8 +35,8 @@ class MailSyncWorker(
                 // Find new mails
                 val newMails = response.mails.filter { it.id !in oldIds && !it.read }
                 
-                // Show notification for each new mail
-                for (mail in newMails) {
+                // Show notification for each new mail (up to 5)
+                for (mail in newMails.take(5)) {
                     NotificationHelper.showNewMailNotification(applicationContext, mail)
                 }
             }

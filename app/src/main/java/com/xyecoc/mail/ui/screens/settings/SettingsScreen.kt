@@ -34,6 +34,11 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.autofill.AutofillType
+import com.xyecoc.mail.util.autofillField
+import com.xyecoc.mail.util.AutofillUtils
+import com.xyecoc.mail.ui.components.PermissionUtils
 
 @Composable
 fun SettingsScreen(
@@ -57,6 +62,7 @@ fun SettingsScreen(
             if (rc.aliasesEnabled) {
                 add("Алиасы" to { AliasesTab(viewModel = viewModel) })
             }
+            add("Уведомления" to { NotificationsTab() })
             add("О приложении" to { AboutTab() })
         }
     }
@@ -264,6 +270,7 @@ fun ProfileTab(viewModel: SettingsViewModel, onLoggedOut: () -> Unit) {
 
 @Composable
 fun SecurityTab(viewModel: SettingsViewModel) {
+    val context = LocalContext.current
     val secInfo by viewModel.securityInfo.collectAsState()
     val qrData by viewModel.qrData.collectAsState()
 
@@ -290,7 +297,16 @@ fun SecurityTab(viewModel: SettingsViewModel) {
             onValueChange = { oldPass = it },
             label = { Text("Старый пароль") },
             visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth(),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                imeAction = ImeAction.Next
+            ),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .autofillField(
+                    autofillTypes = listOf(AutofillType.Password)
+                ) { oldPass = it },
             shape = RoundedCornerShape(12.dp)
         )
 
@@ -301,7 +317,16 @@ fun SecurityTab(viewModel: SettingsViewModel) {
             onValueChange = { newPass = it },
             label = { Text("Новый пароль") },
             visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth(),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                imeAction = ImeAction.Done
+            ),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .autofillField(
+                    autofillTypes = listOf(AutofillType.NewPassword, AutofillType.Password)
+                ) { newPass = it },
             shape = RoundedCornerShape(12.dp)
         )
 
@@ -322,6 +347,7 @@ fun SecurityTab(viewModel: SettingsViewModel) {
             onClick = {
                 if (oldPass.isNotBlank() && newPass.isNotBlank()) {
                     viewModel.updatePassword(oldPass, newPass, if (secInfo.twoFactor) code2fa else null)
+                    AutofillUtils.commit(context)
                     oldPass = ""
                     newPass = ""
                     code2fa = ""
@@ -861,6 +887,20 @@ fun AliasesTab(viewModel: SettingsViewModel) {
 fun AboutTab() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val rc = com.xyecoc.mail.util.RemoteConfigManager
+    val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
+    var fcmToken by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        try {
+            com.google.firebase.messaging.FirebaseMessaging.getInstance().token
+                .addOnSuccessListener { token ->
+                    if (!token.isNullOrBlank()) {
+                        fcmToken = token
+                    }
+                }
+        } catch (_: Exception) {
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -947,6 +987,206 @@ fun AboutTab() {
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun NotificationsTab() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = com.xyecoc.mail.XyecocApp.instance.securePrefs
+    var notificationsEnabled by remember { mutableStateOf(prefs.getNotificationsEnabled()) }
+    var pollInterval by remember { mutableStateOf(prefs.getPollInterval()) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Уведомления о письмах", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Получать системные уведомления о новых входящих сообщениях",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = notificationsEnabled,
+                        onCheckedChange = { isChecked ->
+                            notificationsEnabled = isChecked
+                            prefs.saveNotificationsEnabled(isChecked)
+                            com.xyecoc.mail.MainActivity.syncPeriodicWork(context)
+                        }
+                    )
+                }
+
+                if (notificationsEnabled) {
+                    Spacer(Modifier.height(16.dp))
+                    HorizontalDivider()
+                    Spacer(Modifier.height(16.dp))
+
+                    Text("Интервал фоновой синхронизации:", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+
+                    val intervals = listOf(
+                        15L to "Каждые 15 минут (рекомендуется)",
+                        30L to "Каждые 30 минут",
+                        60L to "Каждый час",
+                        120L to "Каждые 2 часа"
+                    )
+
+                    intervals.forEach { (minutes, label) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    pollInterval = minutes
+                                    prefs.savePollInterval(minutes)
+                                    com.xyecoc.mail.MainActivity.syncPeriodicWork(context)
+                                }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = pollInterval == minutes,
+                                onClick = {
+                                    pollInterval = minutes
+                                    prefs.savePollInterval(minutes)
+                                    com.xyecoc.mail.MainActivity.syncPeriodicWork(context)
+                                }
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(label, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+        }
+
+        var hasNotifPermission by remember { mutableStateOf(PermissionUtils.hasNotificationPermission(context)) }
+        var hasBatteryIgnored by remember { mutableStateOf(PermissionUtils.isBatteryOptimizationIgnored(context)) }
+        val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+
+        androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                    hasNotifPermission = PermissionUtils.hasNotificationPermission(context)
+                    hasBatteryIgnored = PermissionUtils.isBatteryOptimizationIgnored(context)
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text("Системные разрешения", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Для стабильной доставки уведомлений без задержек требуются системные разрешения.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(12.dp))
+
+                // Разрешение уведомлений
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Уведомления в системе", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (hasNotifPermission) "Разрешено" else "Запрещено в настройках",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (hasNotifPermission) androidx.compose.ui.graphics.Color(0xFF4CAF50) else MaterialTheme.colorScheme.error
+                        )
+                    }
+                    if (!hasNotifPermission) {
+                        FilledTonalButton(
+                            onClick = { PermissionUtils.openNotificationSettings(context) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text("Включить", style = MaterialTheme.typography.labelMedium)
+                        }
+                    } else {
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = androidx.compose.ui.graphics.Color(0xFF4CAF50))
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(12.dp))
+
+                // Фоновая работа / Оптимизация батареи
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Работа в фоновом режиме", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (hasBatteryIgnored) "Без ограничений" else "Ограничено системой (Doze)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (hasBatteryIgnored) androidx.compose.ui.graphics.Color(0xFF4CAF50) else MaterialTheme.colorScheme.error
+                        )
+                    }
+                    if (!hasBatteryIgnored) {
+                        FilledTonalButton(
+                            onClick = { PermissionUtils.requestIgnoreBatteryOptimization(context) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text("Разрешить", style = MaterialTheme.typography.labelMedium)
+                        }
+                    } else {
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = androidx.compose.ui.graphics.Color(0xFF4CAF50))
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        Button(
+            onClick = {
+                val dummyMail = com.xyecoc.mail.data.model.MailItem(
+                    id = System.currentTimeMillis(),
+                    fromName = "Xyecoc Team",
+                    fromEmail = "support@xyecoc.com",
+                    subject = "Тестовое уведомление",
+                    snippet = "Уведомления на вашем устройстве настроены и работают отлично!",
+                    read = false
+                )
+                com.xyecoc.mail.util.NotificationHelper.showNewMailNotification(context, dummyMail)
+                android.widget.Toast.makeText(context, "Тестовое уведомление отправлено!", android.widget.Toast.LENGTH_SHORT).show()
+            },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Отправить тестовое уведомление")
         }
     }
 }

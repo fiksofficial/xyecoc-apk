@@ -215,6 +215,20 @@ class MailRepository(
                     return@withContext body
                 }
             }
+
+            // Fallback: legacy endpoint согласно разделу 2.3 API Reference
+            val fallbackUrl = "https://cdn.xyecoc.com/mail/legacy/$mailId"
+            val fallbackRequest = Request.Builder()
+                .url(fallbackUrl)
+                .header("User-Agent", "Mozilla/5.0")
+                .build()
+            val fallbackResp = api.client.newCall(fallbackRequest).execute()
+            if (fallbackResp.isSuccessful) {
+                val fallbackBody = fallbackResp.body?.string() ?: ""
+                if (fallbackBody.trim() != "404" && fallbackBody.isNotBlank()) {
+                    return@withContext fallbackBody
+                }
+            }
             ""
         } catch (e: Exception) {
             ""
