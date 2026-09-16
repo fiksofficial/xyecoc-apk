@@ -10,6 +10,7 @@ import com.xyecoc.mail.util.SecurePrefs
 import coil.ImageLoaderFactory
 import coil.ImageLoader
 import coil.disk.DiskCache
+import kotlinx.coroutines.launch
 
 class XyecocApp : Application(), ImageLoaderFactory {
 
@@ -40,6 +41,21 @@ class XyecocApp : Application(), ImageLoaderFactory {
 
         // Привязка аккаунта к Firebase Analytics, Crashlytics и FCM топикам
         com.xyecoc.mail.util.FirebaseUserHelper.syncUser(this)
+
+        // Запуск быстрого фонового опроса почты через AlarmManager
+        com.xyecoc.mail.util.MailAlarmScheduler.scheduleNextAlarm(this)
+
+        // Моментальные уведомления через WebSocket если сокет активен
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            com.xyecoc.mail.data.api.SocketManager.shared.mailUpdatesFlow.collect { update ->
+                if (update.error == null && update.mails != null) {
+                    val unread = update.mails.filter { !it.read }
+                    for (mail in unread.take(5)) {
+                        com.xyecoc.mail.util.NotificationHelper.showNewMailNotification(instance, mail)
+                    }
+                }
+            }
+        }
     }
 
 

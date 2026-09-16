@@ -82,7 +82,7 @@ class SecurePrefs(context: Context) {
     }
 
     fun getPollInterval(): Long {
-        return prefs.getLong("poll_interval_minutes", 15L)
+        return prefs.getLong("poll_interval_minutes", 5L)
     }
 
     fun saveFcmToken(token: String?) {

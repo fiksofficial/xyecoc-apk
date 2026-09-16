@@ -118,8 +118,12 @@ class MainActivity : ComponentActivity() {
 
             if (!isEnabled || !isRemoteEnabled) {
                 androidx.work.WorkManager.getInstance(context).cancelUniqueWork("mail_poll")
+                com.xyecoc.mail.util.MailAlarmScheduler.cancelAlarm(context)
                 return
             }
+
+            // Быстрая проверка почты через AlarmManager (1-15 мин, в обход 15-минутного лимита WorkManager)
+            com.xyecoc.mail.util.MailAlarmScheduler.scheduleNextAlarm(context)
 
             val userInterval = prefs.getPollInterval()
             val intervalMinutes = userInterval.coerceAtLeast(15) // WorkManager минимум 15 минут
