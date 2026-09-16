@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -54,6 +55,32 @@ fun InboxScreen(
 
     val displayedMails = remember(mails, filterUnreadOnly) {
         if (filterUnreadOnly) mails.filter { !it.read } else mails
+    }
+
+    val listState = rememberLazyListState()
+    val latestMailId = displayedMails.firstOrNull()?.id
+    var previousLatestMailId by remember { mutableStateOf<Long?>(null) }
+    var wasRefreshing by remember { mutableStateOf(false) }
+
+    // Автоматическая прокрутка списка наверх при обновлении страницы и появлении нового письма
+    LaunchedEffect(latestMailId, isRefreshing) {
+        if (wasRefreshing && !isRefreshing) {
+            // Завершился pull-to-refresh
+            if (latestMailId != null && previousLatestMailId != null && latestMailId != previousLatestMailId) {
+                listState.animateScrollToItem(0)
+            }
+        } else if (previousLatestMailId != null && latestMailId != null && latestMailId != previousLatestMailId) {
+            // Пришло новое письмо в реальном времени
+            listState.animateScrollToItem(0)
+        }
+        wasRefreshing = isRefreshing
+        if (latestMailId != null) {
+            previousLatestMailId = latestMailId
+        }
+    }
+
+    LaunchedEffect(currentFolder, filterUnreadOnly) {
+        listState.scrollToItem(0)
     }
 
     ModalNavigationDrawer(
@@ -440,6 +467,7 @@ fun InboxScreen(
                             }
                         } else {
                             LazyColumn(
+                                state = listState,
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(vertical = 4.dp)
                             ) {

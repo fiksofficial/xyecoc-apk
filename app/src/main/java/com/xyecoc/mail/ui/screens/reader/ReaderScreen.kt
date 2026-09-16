@@ -74,7 +74,7 @@ fun ReaderScreen(
                                     "<b>Кому:</b> " + (details.to ?: "") + "<br>" +
                                     "<b>Дата:</b> " + DateUtils.formatDate(details.createdAt ?: "") + "<br>" +
                                     "<b>Тема:</b> " + (details.subject ?: "") + "<br><br>" +
-                                    htmlContent + "</blockquote>"
+                                    com.xyecoc.mail.util.CloudflareUtils.cleanHtml(htmlContent) + "</blockquote>"
                             onReplyClick(details.fromEmail ?: "", replySubject, quote)
                         }
                     }) {
@@ -209,11 +209,15 @@ fun ReaderScreen(
                     }
                 }
 
-                val styledHtml = remember(htmlContent, isDark) {
+                val cleanedContent = remember(htmlContent) {
+                    com.xyecoc.mail.util.CloudflareUtils.cleanHtml(htmlContent)
+                }
+
+                val styledHtml = remember(cleanedContent, isDark) {
                     val textColor = if (isDark) "#E0E0E0" else "#212121"
                     val bgColor = if (isDark) "#121212" else "#FFFFFF"
                     val linkColor = if (isDark) "#8AB4F8" else "#1A73E8"
-                    "<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"><style>body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: " + textColor + "; background-color: " + bgColor + "; margin: 16px; padding: 0; line-height: 1.6; font-size: 16px; word-break: break-word; } img { max-width: 100% !important; height: auto !important; border-radius: 8px; } table { max-width: 100% !important; } a { color: " + linkColor + "; text-decoration: underline; } blockquote { margin: 12px 0; padding-left: 12px; border-left: 3px solid #888; color: #888; }</style></head><body>" + htmlContent + "</body></html>"
+                    "<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"><style>body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: " + textColor + "; background-color: " + bgColor + "; margin: 16px; padding: 0; line-height: 1.6; font-size: 16px; word-break: break-word; } img { max-width: 100% !important; height: auto !important; border-radius: 8px; } table { max-width: 100% !important; } a { color: " + linkColor + "; text-decoration: underline; } blockquote { margin: 12px 0; padding-left: 12px; border-left: 3px solid #888; color: #888; }</style></head><body>" + cleanedContent + "</body></html>"
                 }
 
                 val bgColorInt = if (isDark) android.graphics.Color.parseColor("#121212") else android.graphics.Color.parseColor("#FFFFFF")
@@ -235,6 +239,10 @@ fun ReaderScreen(
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                     request?.url?.let { uri ->
+                                        val urlStr = uri.toString()
+                                        if (com.xyecoc.mail.util.CloudflareUtils.handleUrl(ctx, urlStr)) {
+                                            return true
+                                        }
                                         try {
                                             val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, uri)
                                             ctx.startActivity(intent)
@@ -247,9 +255,12 @@ fun ReaderScreen(
                                 }
                                 @Suppress("DEPRECATION")
                                 override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
-                                    url?.let {
+                                    url?.let { urlStr ->
+                                        if (com.xyecoc.mail.util.CloudflareUtils.handleUrl(ctx, urlStr)) {
+                                            return true
+                                        }
                                         try {
-                                            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(it))
+                                            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(urlStr))
                                             ctx.startActivity(intent)
                                             return true
                                         } catch (e: Exception) {

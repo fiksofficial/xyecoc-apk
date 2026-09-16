@@ -205,14 +205,14 @@ class MailRepository(
             val url = "https://cdn.xyecoc.com/mail/$token/$mailId?token=$token"
             val request = Request.Builder()
                 .url(url)
-                .header("User-Agent", "Mozilla/5.0")
+                .header("User-Agent", "XyecocMail/1.0.3 (Android)")
                 .header("Cookie", "authorization=$token")
                 .build()
             val response = api.client.newCall(request).execute()
             if (response.isSuccessful) {
                 val body = response.body?.string() ?: ""
                 if (body.trim() != "404" && body.isNotBlank()) {
-                    return@withContext body
+                    return@withContext com.xyecoc.mail.util.CloudflareUtils.cleanHtml(body)
                 }
             }
 
@@ -220,13 +220,13 @@ class MailRepository(
             val fallbackUrl = "https://cdn.xyecoc.com/mail/legacy/$mailId"
             val fallbackRequest = Request.Builder()
                 .url(fallbackUrl)
-                .header("User-Agent", "Mozilla/5.0")
+                .header("User-Agent", "XyecocMail/1.0.3 (Android)")
                 .build()
             val fallbackResp = api.client.newCall(fallbackRequest).execute()
             if (fallbackResp.isSuccessful) {
                 val fallbackBody = fallbackResp.body?.string() ?: ""
                 if (fallbackBody.trim() != "404" && fallbackBody.isNotBlank()) {
-                    return@withContext fallbackBody
+                    return@withContext com.xyecoc.mail.util.CloudflareUtils.cleanHtml(fallbackBody)
                 }
             }
             ""
