@@ -85,6 +85,14 @@ class SecurePrefs(context: Context) {
         return prefs.getLong("poll_interval_minutes", 5L)
     }
 
+    fun saveForegroundServiceEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("foreground_service_enabled", enabled).apply()
+    }
+
+    fun getForegroundServiceEnabled(): Boolean {
+        return prefs.getBoolean("foreground_service_enabled", true)
+    }
+
     fun saveFcmToken(token: String?) {
         prefs.edit().putString("fcm_token", token).apply()
     }

@@ -8,12 +8,17 @@ import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.xyecoc.mail.MainActivity
-import com.xyecoc.mail.R
 import com.xyecoc.mail.data.model.MailItem
 import com.xyecoc.mail.receiver.NotificationActionReceiver
 
 object NotificationHelper {
-    private const val CHANNEL_ID = "xyecoc_mail_channel"
+    const val CHANNEL_ID = "xyecoc_mail_channel"
+
+    fun getNotificationId(mailId: Long): Int {
+        val id = (mailId % 100000L).toInt()
+        val positive = if (id < 0) -id else id
+        return if (positive == 0) 1 else positive
+    }
 
     fun showNewMailNotification(context: Context, mail: MailItem) {
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -24,10 +29,14 @@ object NotificationHelper {
                 "Новые письма",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Уведомления о новых письмах"
+                description = "Уведомления о новых входящих письмах"
+                enableLights(true)
+                enableVibration(true)
             }
             notificationManager.createNotificationChannel(channel)
         }
+
+        val safeNotifyId = getNotificationId(mail.id)
 
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
@@ -36,7 +45,7 @@ object NotificationHelper {
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
-            mail.id.toInt(),
+            safeNotifyId,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -48,7 +57,7 @@ object NotificationHelper {
         }
         val readPendingIntent = PendingIntent.getBroadcast(
             context,
-            (mail.id * 2).toInt(),
+            safeNotifyId * 3 + 1,
             readIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -60,7 +69,7 @@ object NotificationHelper {
         }
         val deletePendingIntent = PendingIntent.getBroadcast(
             context,
-            (mail.id * 2 + 1).toInt(),
+            safeNotifyId * 3 + 2,
             deleteIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -72,12 +81,13 @@ object NotificationHelper {
             .setSubText(mail.snippet ?: "Новое сообщение")
             .setStyle(NotificationCompat.BigTextStyle().bigText(mail.snippet ?: mail.getDisplaySubject()))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .addAction(android.R.drawable.ic_menu_view, "Прочитано", readPendingIntent)
             .addAction(android.R.drawable.ic_menu_delete, "Удалить", deletePendingIntent)
             .build()
 
-        notificationManager.notify(mail.id.toInt(), notification)
+        notificationManager.notify(safeNotifyId, notification)
     }
 }

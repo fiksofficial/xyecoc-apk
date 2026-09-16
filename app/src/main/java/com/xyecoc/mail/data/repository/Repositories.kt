@@ -121,6 +121,8 @@ class AuthRepository(
     fun logout() {
         val oldEmail = prefs.getEmail()
         com.xyecoc.mail.util.FirebaseUserHelper.unbindUser(XyecocApp.instance, oldEmail)
+        com.xyecoc.mail.service.MailForegroundService.stop(XyecocApp.instance)
+        com.xyecoc.mail.util.MailAlarmScheduler.cancelAlarm(XyecocApp.instance)
         prefs.clear()
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
             db.clearAllTables()

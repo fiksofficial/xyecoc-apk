@@ -119,7 +119,15 @@ class MainActivity : ComponentActivity() {
             if (!isEnabled || !isRemoteEnabled) {
                 androidx.work.WorkManager.getInstance(context).cancelUniqueWork("mail_poll")
                 com.xyecoc.mail.util.MailAlarmScheduler.cancelAlarm(context)
+                com.xyecoc.mail.service.MailForegroundService.stop(context)
                 return
+            }
+
+            // Постоянная фоновая служба (Instant Push как в FairEmail/K-9)
+            if (prefs.getForegroundServiceEnabled() && !prefs.getToken().isNullOrBlank()) {
+                com.xyecoc.mail.service.MailForegroundService.start(context)
+            } else {
+                com.xyecoc.mail.service.MailForegroundService.stop(context)
             }
 
             // Быстрая проверка почты через AlarmManager (1-15 мин, в обход 15-минутного лимита WorkManager)

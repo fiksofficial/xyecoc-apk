@@ -34,7 +34,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
             
             // Cancel notification
             val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            notificationManager.cancel(mailId.toInt())
+            notificationManager.cancel(com.xyecoc.mail.util.NotificationHelper.getNotificationId(mailId))
         }
     }
 }

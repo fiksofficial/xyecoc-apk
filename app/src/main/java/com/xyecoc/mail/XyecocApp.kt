@@ -42,8 +42,8 @@ class XyecocApp : Application(), ImageLoaderFactory {
         // Привязка аккаунта к Firebase Analytics, Crashlytics и FCM топикам
         com.xyecoc.mail.util.FirebaseUserHelper.syncUser(this)
 
-        // Запуск быстрого фонового опроса почты через AlarmManager
-        com.xyecoc.mail.util.MailAlarmScheduler.scheduleNextAlarm(this)
+        // Синхронизация фоновой службы и опроса почты
+        MainActivity.syncPeriodicWork(this)
 
         // Моментальные уведомления через WebSocket если сокет активен
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {

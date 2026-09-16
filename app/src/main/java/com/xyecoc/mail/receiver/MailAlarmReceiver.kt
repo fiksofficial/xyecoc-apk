@@ -11,7 +11,6 @@ import com.xyecoc.mail.util.MailAlarmScheduler
 import com.xyecoc.mail.util.NotificationHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 
 class MailAlarmReceiver : BroadcastReceiver() {
@@ -26,6 +25,10 @@ class MailAlarmReceiver : BroadcastReceiver() {
 
         if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             MailAlarmScheduler.scheduleNextAlarm(context)
+            val prefs = XyecocApp.instance.securePrefs
+            if (prefs.getForegroundServiceEnabled() && !prefs.getToken().isNullOrBlank()) {
+                com.xyecoc.mail.service.MailForegroundService.start(context)
+            }
             return
         }
 
@@ -34,7 +37,7 @@ class MailAlarmReceiver : BroadcastReceiver() {
             PowerManager.PARTIAL_WAKE_LOCK,
             "xyecoc:MailAlarmWakeLock"
         )?.apply {
-            acquire(15_000L) // 15 sec timeout
+            acquire(25_000L) // 25 sec
         }
 
         val pendingResult = goAsync()
@@ -46,14 +49,17 @@ class MailAlarmReceiver : BroadcastReceiver() {
                 val isEnabled = prefs.getNotificationsEnabled()
 
                 if (!token.isNullOrBlank() && isEnabled) {
-                    val mailRepo = MailRepository()
                     val db = XyecocApp.instance.database
-                    val oldMails = db.mailDao().getMailsByFolder("inbox").firstOrNull() ?: emptyList()
-                    val oldIds = oldMails.map { it.id }.toSet()
+                    val knownIds = db.mailDao().getMailIdsByFolder("inbox").toHashSet()
+                    val maxKnownId = db.mailDao().getMaxMailId("inbox") ?: 0L
 
+                    val mailRepo = MailRepository()
                     val response = mailRepo.fetchMails(folder = "inbox", page = 1)
                     if (response.error == null && response.mails != null) {
-                        val newMails = response.mails.filter { it.id !in oldIds && !it.read }
+                        val newMails = response.mails.filter { mail ->
+                            (mail.id !in knownIds || mail.id > maxKnownId) && !mail.read
+                        }
+                        Log.d(TAG, "Fetched ${response.mails.size} mails, found ${newMails.size} new unread mails")
                         for (mail in newMails.take(5)) {
                             NotificationHelper.showNewMailNotification(context, mail)
                         }
@@ -62,7 +68,6 @@ class MailAlarmReceiver : BroadcastReceiver() {
             } catch (e: Exception) {
                 Log.e(TAG, "Error in background mail check", e)
             } finally {
-                // Schedule next alarm to keep repeating at user interval
                 MailAlarmScheduler.scheduleNextAlarm(context)
                 try {
                     if (wakeLock != null && wakeLock.isHeld) {

@@ -44,7 +44,7 @@ class SocketManager(
                 on(Socket.EVENT_CONNECT_ERROR) { args ->
                     Log.w("SocketManager", "Socket connection error: ${args.getOrNull(0)}")
                 }
-                on("response") { args ->
+                val handleIncoming: (Array<Any>) -> Unit = { args ->
                     val data = args.getOrNull(0)
                     if (data != null) {
                         try {
@@ -57,6 +57,11 @@ class SocketManager(
                         }
                     }
                 }
+                on("response") { handleIncoming(it) }
+                on("mail") { handleIncoming(it) }
+                on("new_mail") { handleIncoming(it) }
+                on("mails") { handleIncoming(it) }
+                on("notification") { handleIncoming(it) }
                 connect()
             }
         } catch (e: Exception) {

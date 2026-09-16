@@ -996,6 +996,7 @@ fun NotificationsTab() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val prefs = com.xyecoc.mail.XyecocApp.instance.securePrefs
     var notificationsEnabled by remember { mutableStateOf(prefs.getNotificationsEnabled()) }
+    var foregroundServiceEnabled by remember { mutableStateOf(prefs.getForegroundServiceEnabled()) }
     var pollInterval by remember { mutableStateOf(prefs.getPollInterval()) }
 
     Column(
@@ -1037,7 +1038,51 @@ fun NotificationsTab() {
                     HorizontalDivider()
                     Spacer(Modifier.height(16.dp))
 
-                    Text("Интервал фоновой синхронизации:", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    // Постоянная фоновая служба (Instant Push)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Фоновая служба", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.width(6.dp))
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        "Instant ⚡",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "Поддерживает постоянное соединение в фоне (как FairEmail / K-9) для доставки без задержек даже при закрытом приложении.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = foregroundServiceEnabled,
+                            onCheckedChange = { isChecked ->
+                                foregroundServiceEnabled = isChecked
+                                prefs.saveForegroundServiceEnabled(isChecked)
+                                com.xyecoc.mail.MainActivity.syncPeriodicWork(context)
+                            }
+                        )
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+                    HorizontalDivider()
+                    Spacer(Modifier.height(16.dp))
+
+                    Text("Интервал периодической синхронизации:", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(8.dp))
 
                     val intervals = listOf(
@@ -1079,6 +1124,7 @@ fun NotificationsTab() {
 
         var hasNotifPermission by remember { mutableStateOf(PermissionUtils.hasNotificationPermission(context)) }
         var hasBatteryIgnored by remember { mutableStateOf(PermissionUtils.isBatteryOptimizationIgnored(context)) }
+        var hasExactAlarm by remember { mutableStateOf(PermissionUtils.hasExactAlarmPermission(context)) }
         val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
 
         androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
@@ -1086,6 +1132,7 @@ fun NotificationsTab() {
                 if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                     hasNotifPermission = PermissionUtils.hasNotificationPermission(context)
                     hasBatteryIgnored = PermissionUtils.isBatteryOptimizationIgnored(context)
+                    hasExactAlarm = PermissionUtils.hasExactAlarmPermission(context)
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
@@ -1163,6 +1210,38 @@ fun NotificationsTab() {
                         }
                     } else {
                         Icon(Icons.Default.CheckCircle, contentDescription = null, tint = androidx.compose.ui.graphics.Color(0xFF4CAF50))
+                    }
+                }
+
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider()
+                    Spacer(Modifier.height(12.dp))
+
+                    // Точные таймеры (Exact Alarms)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Точные таймеры (опрос 1–5 мин)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                if (hasExactAlarm) "Разрешено системой" else "Ограничено (может задерживаться)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (hasExactAlarm) androidx.compose.ui.graphics.Color(0xFF4CAF50) else MaterialTheme.colorScheme.error
+                            )
+                        }
+                        if (!hasExactAlarm) {
+                            FilledTonalButton(
+                                onClick = { PermissionUtils.requestExactAlarmPermission(context) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("Разрешить", style = MaterialTheme.typography.labelMedium)
+                            }
+                        } else {
+                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = androidx.compose.ui.graphics.Color(0xFF4CAF50))
+                        }
                     }
                 }
             }

@@ -87,9 +87,10 @@ class XyecocFirebaseMessagingService : FirebaseMessagingService() {
                 putExtra("mail_id", mailId)
             }
         }
+        val safeNotifyId = com.xyecoc.mail.util.NotificationHelper.getNotificationId(mailId ?: System.currentTimeMillis())
         val pendingIntent = PendingIntent.getActivity(
             this,
-            (mailId ?: System.currentTimeMillis()).toInt(),
+            safeNotifyId,
             intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
@@ -105,7 +106,6 @@ class XyecocFirebaseMessagingService : FirebaseMessagingService() {
             .setAutoCancel(true)
             .build()
 
-        val notifyId = mailId?.toInt() ?: (System.currentTimeMillis() % 100000).toInt()
-        manager.notify(notifyId, notification)
+        manager.notify(safeNotifyId, notification)
     }
 }

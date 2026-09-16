@@ -44,6 +44,12 @@ interface MailDao {
 
     @Query("DELETE FROM mails WHERE folder = :folder AND id >= :minId AND id <= :maxId AND id NOT IN (:fetchedIds)")
     suspend fun deleteMailsNotInListRange(folder: String, minId: Long, maxId: Long, fetchedIds: List<Long>)
+
+    @Query("SELECT MAX(id) FROM mails WHERE folder = :folder")
+    suspend fun getMaxMailId(folder: String = "inbox"): Long?
+
+    @Query("SELECT id FROM mails WHERE folder = :folder")
+    suspend fun getMailIdsByFolder(folder: String = "inbox"): List<Long>
 }
 
 @Dao
