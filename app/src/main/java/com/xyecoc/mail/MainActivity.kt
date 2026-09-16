@@ -40,6 +40,9 @@ class MainActivity : ComponentActivity() {
             requestPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
 
+        // Обработка входящих интентов (mailto://, "Отправить с помощью", клики по уведомлениям)
+        com.xyecoc.mail.util.MailIntentHandler.handleIntent(intent, this)
+
         // Stop legacy Foreground Service if it was previously running
         try {
             val serviceIntent = android.content.Intent(this, com.xyecoc.mail.service.MailForegroundService::class.java)
@@ -95,6 +98,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        com.xyecoc.mail.util.MailIntentHandler.handleIntent(intent, this)
     }
 
     private fun scheduleMailPolling() {

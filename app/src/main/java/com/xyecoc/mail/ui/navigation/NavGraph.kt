@@ -2,6 +2,9 @@ package com.xyecoc.mail.ui.navigation
 
 import android.net.Uri
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -38,8 +41,27 @@ object Screen {
 @Composable
 fun AppNavGraph() {
     val navController = rememberNavController()
-    val hasToken = !XyecocApp.instance.securePrefs.getToken().isNullOrBlank()
+    val token by XyecocApp.instance.securePrefs.tokenFlow.collectAsState()
+    val hasToken = !token.isNullOrBlank()
     val startDestination = if (hasToken) Screen.Inbox else Screen.Login
+
+    val pendingCompose by com.xyecoc.mail.util.MailIntentHandler.pendingCompose.collectAsState()
+    val pendingMailId by com.xyecoc.mail.util.MailIntentHandler.pendingMailId.collectAsState()
+
+    androidx.compose.runtime.LaunchedEffect(pendingCompose, hasToken) {
+        if (pendingCompose != null && hasToken) {
+            navController.navigate(Screen.createCompose())
+        }
+    }
+
+    androidx.compose.runtime.LaunchedEffect(pendingMailId, hasToken) {
+        if (pendingMailId != null && hasToken) {
+            val mailId = com.xyecoc.mail.util.MailIntentHandler.consumePendingMailId()
+            if (mailId != null && mailId > 0) {
+                navController.navigate(Screen.createReader(mailId))
+            }
+        }
+    }
 
     NavHost(
         navController = navController,

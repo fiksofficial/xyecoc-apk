@@ -35,9 +35,10 @@ fun ComposeScreen(
     onNavigateBack: () -> Unit,
     viewModel: ComposeViewModel = viewModel()
 ) {
-    var to by remember { mutableStateOf(initialTo) }
-    var subject by remember { mutableStateOf(initialSubject) }
-    var body by remember { mutableStateOf(TextFieldValue(initialBody)) }
+    val pendingData = remember { com.xyecoc.mail.util.MailIntentHandler.consumePending() }
+    var to by remember { mutableStateOf(pendingData?.to?.ifBlank { initialTo } ?: initialTo) }
+    var subject by remember { mutableStateOf(pendingData?.subject?.ifBlank { initialSubject } ?: initialSubject) }
+    var body by remember { mutableStateOf(TextFieldValue(pendingData?.body?.ifBlank { initialBody } ?: initialBody)) }
     val attachments = remember { mutableStateListOf<Attachment>() }
     val isSending by viewModel.isSending.collectAsState()
     val signature by viewModel.signature.collectAsState()
@@ -50,6 +51,26 @@ fun ComposeScreen(
 
     val context = LocalContext.current
 
+    // Загрузка вложений из внешнего интента ("Отправить с помощью" / Share sheet)
+    LaunchedEffect(pendingData) {
+        if (pendingData != null && pendingData.attachmentUris.isNotEmpty()) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val maxCount = com.xyecoc.mail.util.RemoteConfigManager.maxAttachmentCount
+                for (uri in pendingData.attachmentUris) {
+                    if (attachments.size >= maxCount) break
+                    val attach = com.xyecoc.mail.util.MailIntentHandler.loadAttachmentFromUri(context, uri)
+                    if (attach != null) {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            if (attachments.none { it.fileName == attach.fileName && it.content == attach.content }) {
+                                attachments.add(attach)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     val filePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             try {
@@ -58,23 +79,12 @@ fun ComposeScreen(
                     Toast.makeText(context, "Максимум $maxCount вложений", Toast.LENGTH_SHORT).show()
                     return@rememberLauncherForActivityResult
                 }
-                var name = "attachment"
-                context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val nameIndex = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                        if (nameIndex != -1) name = cursor.getString(nameIndex)
-                    }
-                }
-                context.contentResolver.openInputStream(uri)?.use { inputStream ->
-                    val bytes = inputStream.readBytes()
+                val attach = com.xyecoc.mail.util.MailIntentHandler.loadAttachmentFromUri(context, uri)
+                if (attach != null) {
+                    attachments.add(attach)
+                } else {
                     val maxSizeMb = com.xyecoc.mail.util.RemoteConfigManager.maxAttachmentSizeMb
-                    if (bytes.size > maxSizeMb * 1024 * 1024) {
-                        Toast.makeText(context, "Файл превышает лимит $maxSizeMb МБ", Toast.LENGTH_SHORT).show()
-                        return@rememberLauncherForActivityResult
-                    }
-                    val base64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-                    val extension = name.substringAfterLast('.', "")
-                    attachments.add(com.xyecoc.mail.data.model.Attachment(fileName = name, extension = extension, content = base64))
+                    Toast.makeText(context, "Не удалось прикрепить файл (лимит $maxSizeMb МБ)", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
                 Toast.makeText(context, "Ошибка чтения файла", Toast.LENGTH_SHORT).show()

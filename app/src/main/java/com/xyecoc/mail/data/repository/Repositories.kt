@@ -34,6 +34,7 @@ class AuthRepository(
             prefs.saveToken(token)
             prefs.saveEmail(email)
             db.accountDao().insertAccount(UserAccount(email = email, token = token))
+            com.xyecoc.mail.util.FirebaseUserHelper.bindUser(XyecocApp.instance, email)
         }
         response
     }
@@ -84,6 +85,8 @@ class AuthRepository(
             }
             prefs.saveToken(token)
             prefs.saveEmail(email)
+            db.accountDao().insertAccount(UserAccount(email = email, token = token))
+            com.xyecoc.mail.util.FirebaseUserHelper.bindUser(XyecocApp.instance, email)
         }
         response
     }
@@ -116,6 +119,8 @@ class AuthRepository(
     }
 
     fun logout() {
+        val oldEmail = prefs.getEmail()
+        com.xyecoc.mail.util.FirebaseUserHelper.unbindUser(XyecocApp.instance, oldEmail)
         prefs.clear()
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
             db.clearAllTables()

@@ -37,6 +37,9 @@ class XyecocApp : Application(), ImageLoaderFactory {
 
         // Remote Config через единый менеджер
         RemoteConfigManager.initialize()
+
+        // Привязка аккаунта к Firebase Analytics, Crashlytics и FCM топикам
+        com.xyecoc.mail.util.FirebaseUserHelper.syncUser(this)
     }
 
 

@@ -85,6 +85,14 @@ class SecurePrefs(context: Context) {
         return prefs.getLong("poll_interval_minutes", 15L)
     }
 
+    fun saveFcmToken(token: String?) {
+        prefs.edit().putString("fcm_token", token).apply()
+    }
+
+    fun getFcmToken(): String? {
+        return prefs.getString("fcm_token", null)
+    }
+
     fun clear() {
         prefs.edit().clear().apply()
         _tokenFlow.value = null
