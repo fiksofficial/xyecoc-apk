@@ -7,6 +7,8 @@ import com.xyecoc.mail.data.model.*
 import com.xyecoc.mail.data.repository.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 class AuthViewModel(
     private val authRepo: AuthRepository = AuthRepository()
@@ -133,8 +135,8 @@ class InboxViewModel(
 
         // Автоматический фоновый опрос каждые 12 секунд пока открыт экран входящих
         viewModelScope.launch {
-            while (isActive) {
-                kotlinx.coroutines.delay(12_000L)
+            while (coroutineContext.isActive) {
+                delay(12_000L)
                 if (_searchQuery.value.isBlank() && _currentFolder.value == "inbox") {
                     try {
                         mailRepo.fetchMails(folder = "inbox")
