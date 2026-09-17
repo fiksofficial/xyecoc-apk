@@ -106,6 +106,11 @@ class MainActivity : ComponentActivity() {
         com.xyecoc.mail.util.MailIntentHandler.handleIntent(intent, this)
     }
 
+    override fun onStop() {
+        super.onStop()
+        com.xyecoc.mail.util.MailAlarmScheduler.scheduleNextAlarm(this)
+    }
+
     private fun scheduleMailPolling() {
         syncPeriodicWork(this)
     }
@@ -123,12 +128,8 @@ class MainActivity : ComponentActivity() {
                 return
             }
 
-            // Постоянная фоновая служба (Instant Push как в FairEmail/K-9)
-            if (prefs.getForegroundServiceEnabled() && !prefs.getToken().isNullOrBlank()) {
-                com.xyecoc.mail.service.MailForegroundService.start(context)
-            } else {
-                com.xyecoc.mail.service.MailForegroundService.stop(context)
-            }
+            // Убеждаемся, что постоянная фоновая служба остановлена и не показывает уведомление
+            com.xyecoc.mail.service.MailForegroundService.stop(context)
 
             // Быстрая проверка почты через AlarmManager (1-15 мин, в обход 15-минутного лимита WorkManager)
             com.xyecoc.mail.util.MailAlarmScheduler.scheduleNextAlarm(context)

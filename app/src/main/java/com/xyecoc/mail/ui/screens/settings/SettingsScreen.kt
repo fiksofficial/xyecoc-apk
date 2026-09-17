@@ -996,7 +996,6 @@ fun NotificationsTab() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val prefs = com.xyecoc.mail.XyecocApp.instance.securePrefs
     var notificationsEnabled by remember { mutableStateOf(prefs.getNotificationsEnabled()) }
-    var foregroundServiceEnabled by remember { mutableStateOf(prefs.getForegroundServiceEnabled()) }
     var pollInterval by remember { mutableStateOf(prefs.getPollInterval()) }
 
     Column(
@@ -1038,57 +1037,13 @@ fun NotificationsTab() {
                     HorizontalDivider()
                     Spacer(Modifier.height(16.dp))
 
-                    // Постоянная фоновая служба (Instant Push)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Фоновая служба", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                Spacer(Modifier.width(6.dp))
-                                Surface(
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                    shape = RoundedCornerShape(6.dp)
-                                ) {
-                                    Text(
-                                        "Instant ⚡",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                "Поддерживает постоянное соединение в фоне (как FairEmail / K-9) для доставки без задержек даже при закрытом приложении.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = foregroundServiceEnabled,
-                            onCheckedChange = { isChecked ->
-                                foregroundServiceEnabled = isChecked
-                                prefs.saveForegroundServiceEnabled(isChecked)
-                                com.xyecoc.mail.MainActivity.syncPeriodicWork(context)
-                            }
-                        )
-                    }
-
-                    Spacer(Modifier.height(16.dp))
-                    HorizontalDivider()
-                    Spacer(Modifier.height(16.dp))
-
-                    Text("Интервал периодической синхронизации:", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text("Интервал фоновой проверки писем:", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(8.dp))
 
                     val intervals = listOf(
-                        1L to "Каждую минуту (максимальная скорость ⚡)",
+                        1L to "Каждую минуту (максимальная скорость ⚡ — по умолчанию)",
                         2L to "Каждые 2 минуты (очень быстро)",
-                        5L to "Каждые 5 минут (рекомендуется)",
+                        5L to "Каждые 5 минут",
                         15L to "Каждые 15 минут (экономия батареи)",
                         30L to "Каждые 30 минут",
                         60L to "Каждый час"

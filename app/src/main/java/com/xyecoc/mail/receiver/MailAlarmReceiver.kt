@@ -25,10 +25,7 @@ class MailAlarmReceiver : BroadcastReceiver() {
 
         if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             MailAlarmScheduler.scheduleNextAlarm(context)
-            val prefs = XyecocApp.instance.securePrefs
-            if (prefs.getForegroundServiceEnabled() && !prefs.getToken().isNullOrBlank()) {
-                com.xyecoc.mail.service.MailForegroundService.start(context)
-            }
+            com.xyecoc.mail.service.MailForegroundService.stop(context)
             return
         }
 

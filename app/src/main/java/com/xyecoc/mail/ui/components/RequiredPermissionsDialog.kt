@@ -143,6 +143,7 @@ fun RequiredPermissionsDialog(
 
     var hasNotification by remember { mutableStateOf(PermissionUtils.hasNotificationPermission(context)) }
     var hasBattery by remember { mutableStateOf(PermissionUtils.isBatteryOptimizationIgnored(context)) }
+    var hasExactAlarm by remember { mutableStateOf(PermissionUtils.hasExactAlarmPermission(context)) }
     var isDismissed by rememberSaveable { mutableStateOf(false) }
 
     // Launcher for POST_NOTIFICATIONS (Android 13+)
@@ -161,9 +162,11 @@ fun RequiredPermissionsDialog(
             if (event == Lifecycle.Event.ON_RESUME) {
                 val notif = PermissionUtils.hasNotificationPermission(context)
                 val batt = PermissionUtils.isBatteryOptimizationIgnored(context)
+                val exact = PermissionUtils.hasExactAlarmPermission(context)
                 hasNotification = notif
                 hasBattery = batt
-                if (notif && batt) {
+                hasExactAlarm = exact
+                if (notif && batt && exact) {
                     MainActivity.syncPeriodicWork(context)
                     onAllGranted()
                 }
@@ -175,7 +178,7 @@ fun RequiredPermissionsDialog(
         }
     }
 
-    val allGranted = hasNotification && hasBattery
+    val allGranted = hasNotification && hasBattery && (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || hasExactAlarm)
 
     if (!allGranted && !isDismissed) {
         Dialog(
@@ -268,6 +271,21 @@ fun RequiredPermissionsDialog(
                         }
                     )
 
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // 3. Точные таймеры (Exact Alarms)
+                        PermissionItemRow(
+                            icon = Icons.Outlined.NotificationsActive,
+                            title = "Точные таймеры",
+                            description = "Проверка почты каждую минуту без задержек системы",
+                            isGranted = hasExactAlarm,
+                            onGrantClick = {
+                                PermissionUtils.requestExactAlarmPermission(context)
+                            }
+                        )
+                    }
+
                     Spacer(modifier = Modifier.height(24.dp))
 
                     Row(
@@ -293,6 +311,8 @@ fun RequiredPermissionsDialog(
                                     }
                                 } else if (!hasBattery) {
                                     PermissionUtils.requestIgnoreBatteryOptimization(context)
+                                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasExactAlarm) {
+                                    PermissionUtils.requestExactAlarmPermission(context)
                                 }
                             }
                         ) {

@@ -59,8 +59,8 @@ object RemoteConfigManager {
         "max_recipients_count"         to "50",
         "inbox_page_size"              to "20",
 
-        // Опрос новых писем (WorkManager)
-        "notification_poll_interval_minutes" to "5",
+        // Опрос новых писем (WorkManager / AlarmManager)
+        "notification_poll_interval_minutes" to "1",
         "notification_enabled_by_default"    to "true",
 
         // Внешний вид — можно форсировать тему для всех пользователей

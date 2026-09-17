@@ -45,6 +45,15 @@ class XyecocApp : Application(), ImageLoaderFactory {
         // Синхронизация фоновой службы и опроса почты
         MainActivity.syncPeriodicWork(this)
 
+        // Принудительно гасим persistent-уведомление старой фоновой службы
+        com.xyecoc.mail.service.MailForegroundService.stop(this)
+
+        // Подключаем WebSocket для живых уведомлений пока приложение работает
+        val initialToken = securePrefs.getToken()
+        if (!initialToken.isNullOrBlank()) {
+            com.xyecoc.mail.data.api.SocketManager.shared.connect(initialToken)
+        }
+
         // Моментальные уведомления через WebSocket если сокет активен
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
             com.xyecoc.mail.data.api.SocketManager.shared.mailUpdatesFlow.collect { update ->

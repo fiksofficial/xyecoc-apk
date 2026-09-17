@@ -122,6 +122,27 @@ class InboxViewModel(
         val token = XyecocApp.instance.securePrefs.getToken()
         mailRepo.socketManager.connect(token)
         
+        // Слушаем живые обновления из WebSocket
+        viewModelScope.launch {
+            mailRepo.mailUpdates.collect { update ->
+                if (update.error == null) {
+                    mailRepo.applySocketUpdate(update)
+                }
+            }
+        }
+
+        // Автоматический фоновый опрос каждые 12 секунд пока открыт экран входящих
+        viewModelScope.launch {
+            while (isActive) {
+                kotlinx.coroutines.delay(12_000L)
+                if (_searchQuery.value.isBlank() && _currentFolder.value == "inbox") {
+                    try {
+                        mailRepo.fetchMails(folder = "inbox")
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+
         viewModelScope.launch {
             folders.collect { folderList ->
                 val current = _currentFolder.value

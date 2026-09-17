@@ -48,9 +48,15 @@ object MailAlarmScheduler {
                             pendingIntent
                         )
                     } else {
-                        alarmManager.setAndAllowWhileIdle(
-                            AlarmManager.RTC_WAKEUP,
-                            triggerAtMillis,
+                        // Если exact alarms не разрешены, используем setAlarmClock для точного пробуждения без 15-минутного троттлинга Doze
+                        val showIntent = PendingIntent.getActivity(
+                            context,
+                            0,
+                            Intent(context, MainActivity::class.java),
+                            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                        )
+                        alarmManager.setAlarmClock(
+                            AlarmManager.AlarmClockInfo(triggerAtMillis, showIntent),
                             pendingIntent
                         )
                     }

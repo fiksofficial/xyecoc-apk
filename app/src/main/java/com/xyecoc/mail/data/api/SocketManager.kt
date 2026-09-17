@@ -28,6 +28,7 @@ class SocketManager(
         try {
             val opts = IO.Options().apply {
                 query = "token=${token ?: ""}"
+                auth = mapOf("token" to (token ?: ""))
                 transports = arrayOf("websocket", "polling")
                 reconnection = true
                 reconnectionAttempts = Int.MAX_VALUE

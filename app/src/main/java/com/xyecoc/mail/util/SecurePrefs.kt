@@ -78,19 +78,26 @@ class SecurePrefs(context: Context) {
     }
 
     fun savePollInterval(minutes: Long) {
-        prefs.edit().putLong("poll_interval_minutes", minutes).apply()
+        prefs.edit()
+            .putLong("poll_interval_minutes", minutes)
+            .putBoolean("poll_interval_customized", true)
+            .apply()
     }
 
     fun getPollInterval(): Long {
-        return prefs.getLong("poll_interval_minutes", 5L)
+        return if (!prefs.getBoolean("poll_interval_customized", false)) {
+            1L
+        } else {
+            prefs.getLong("poll_interval_minutes", 1L)
+        }
     }
 
     fun saveForegroundServiceEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean("foreground_service_enabled", enabled).apply()
+        prefs.edit().putBoolean("foreground_service_enabled", false).apply()
     }
 
     fun getForegroundServiceEnabled(): Boolean {
-        return prefs.getBoolean("foreground_service_enabled", true)
+        return false
     }
 
     fun saveFcmToken(token: String?) {
