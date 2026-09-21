@@ -22,5 +22,5 @@ fi
 if [ -z "$CLASSPATH" ]; then
     gradle "$@"
 else
-    exec "$JAVACMD" -jar "$CLASSPATH" "$@"
+    exec "$JAVACMD" -classpath "$CLASSPATH" org.gradle.wrapper.GradleWrapperMain "$@"
 fi

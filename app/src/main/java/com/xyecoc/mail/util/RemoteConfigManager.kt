@@ -19,8 +19,12 @@ object RemoteConfigManager {
     private val _configUpdates = MutableStateFlow(0L)
     val configUpdates: StateFlow<Long> = _configUpdates.asStateFlow()
 
-    private val config: FirebaseRemoteConfig by lazy {
-        FirebaseRemoteConfig.getInstance()
+    private val config: FirebaseRemoteConfig? by lazy {
+        try {
+            FirebaseRemoteConfig.getInstance()
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     // ─── Значения по умолчанию ────────────────────────────────────────────────
@@ -91,19 +95,19 @@ object RemoteConfigManager {
     )
 
     fun initialize() {
+        val cfg = config ?: return
         try {
-            config.setDefaultsAsync(defaults.mapValues { it.value as Any })
+            cfg.setDefaultsAsync(defaults.mapValues { it.value as Any })
 
             val settings = FirebaseRemoteConfigSettings.Builder()
-                .setMinimumFetchIntervalInSeconds(0) // 0 секунд — мгновенное получение без 1-часового кэширования
+                .setMinimumFetchIntervalInSeconds(0)
                 .build()
-            config.setConfigSettingsAsync(settings)
+            cfg.setConfigSettingsAsync(settings)
 
-            // Реальное время: подписка на изменения в Firebase Console
-            config.addOnConfigUpdateListener(object : ConfigUpdateListener {
+            cfg.addOnConfigUpdateListener(object : ConfigUpdateListener {
                 override fun onUpdate(configUpdate: ConfigUpdate) {
                     Log.d("RemoteConfig", "Realtime update received for keys: ${configUpdate.updatedKeys}")
-                    config.activate().addOnCompleteListener { task ->
+                    cfg.activate().addOnCompleteListener { task ->
                         if (task.isSuccessful) {
                             Log.d("RemoteConfig", "Realtime update activated")
                             _configUpdates.value = System.currentTimeMillis()
@@ -116,8 +120,7 @@ object RemoteConfigManager {
                 }
             })
 
-            // Немедленная загрузка при запуске приложения
-            config.fetchAndActivate().addOnCompleteListener { task ->
+            cfg.fetchAndActivate().addOnCompleteListener { task ->
                 if (task.isSuccessful) {
                     Log.d("RemoteConfig", "Fetch & activate success, updated=${task.result}")
                     _configUpdates.value = System.currentTimeMillis()
@@ -131,7 +134,11 @@ object RemoteConfigManager {
     }
 
     fun refresh(onComplete: ((Boolean) -> Unit)? = null) {
-        config.fetchAndActivate().addOnCompleteListener { task ->
+        val cfg = config ?: run {
+            onComplete?.invoke(false)
+            return
+        }
+        cfg.fetchAndActivate().addOnCompleteListener { task ->
             val success = task.isSuccessful
             if (success) {
                 _configUpdates.value = System.currentTimeMillis()
@@ -146,83 +153,81 @@ object RemoteConfigManager {
     // ─── Геттеры ──────────────────────────────────────────────────────────────
 
     // Приложение
-    val appAuthorName: String      get() = config.getString("app_author_name")
-    val appAuthorUrl: String       get() = config.getString("app_author_url")
-    val appSupportEmail: String    get() = config.getString("app_support_email")
-    val appSupportUrl: String      get() = config.getString("app_support_url")
-    val appPrivacyPolicyUrl: String get() = config.getString("app_privacy_policy_url")
-    val appTermsUrl: String        get() = config.getString("app_terms_url")
-    val appChangelogUrl: String    get() = config.getString("app_changelog_url")
-    val appWebsiteUrl: String      get() = config.getString("app_website_url")
+    val appAuthorName: String      get() = config?.getString("app_author_name") ?: defaults["app_author_name"] ?: ""
+    val appAuthorUrl: String       get() = config?.getString("app_author_url") ?: defaults["app_author_url"] ?: ""
+    val appSupportEmail: String    get() = config?.getString("app_support_email") ?: defaults["app_support_email"] ?: ""
+    val appSupportUrl: String      get() = config?.getString("app_support_url") ?: defaults["app_support_url"] ?: ""
+    val appPrivacyPolicyUrl: String get() = config?.getString("app_privacy_policy_url") ?: defaults["app_privacy_policy_url"] ?: ""
+    val appTermsUrl: String        get() = config?.getString("app_terms_url") ?: defaults["app_terms_url"] ?: ""
+    val appChangelogUrl: String    get() = config?.getString("app_changelog_url") ?: defaults["app_changelog_url"] ?: ""
+    val appWebsiteUrl: String      get() = config?.getString("app_website_url") ?: defaults["app_website_url"] ?: ""
 
     // MOTD
-    val motd: String               get() = config.getString("app_motd")
-    val motdTitle: String          get() = config.getString("app_motd_title")
+    val motd: String               get() = config?.getString("app_motd") ?: defaults["app_motd"] ?: ""
+    val motdTitle: String          get() = config?.getString("app_motd_title") ?: defaults["app_motd_title"] ?: ""
     val hasMOTD: Boolean           get() = motd.isNotBlank()
 
     // Обслуживание
-    val maintenanceMode: Boolean   get() = config.getBoolean("maintenance_mode")
-    val maintenanceMessage: String get() = config.getString("maintenance_message")
-    val maintenanceEndTime: String get() = config.getString("maintenance_end_time")
+    val maintenanceMode: Boolean   get() = config?.getBoolean("maintenance_mode") ?: (defaults["maintenance_mode"] == "true")
+    val maintenanceMessage: String get() = config?.getString("maintenance_message") ?: defaults["maintenance_message"] ?: ""
+    val maintenanceEndTime: String get() = config?.getString("maintenance_end_time") ?: defaults["maintenance_end_time"] ?: ""
 
     // Фичи
-    val attachmentsEnabled: Boolean  get() = config.getBoolean("feature_attachments_enabled")
-    val draftsEnabled: Boolean       get() = config.getBoolean("feature_drafts_enabled")
-    val aliasesEnabled: Boolean      get() = config.getBoolean("feature_aliases_enabled")
-    val foldersEnabled: Boolean      get() = config.getBoolean("feature_folders_enabled")
-    val twoFaEnabled: Boolean        get() = config.getBoolean("feature_2fa_enabled")
-    val avatarsEnabled: Boolean      get() = config.getBoolean("feature_avatars_enabled")
-    val pushPollEnabled: Boolean     get() = config.getBoolean("feature_push_poll_enabled")
+    val attachmentsEnabled: Boolean  get() = config?.getBoolean("feature_attachments_enabled") ?: (defaults["feature_attachments_enabled"] == "true")
+    val draftsEnabled: Boolean       get() = config?.getBoolean("feature_drafts_enabled") ?: (defaults["feature_drafts_enabled"] == "true")
+    val aliasesEnabled: Boolean      get() = config?.getBoolean("feature_aliases_enabled") ?: (defaults["feature_aliases_enabled"] == "true")
+    val foldersEnabled: Boolean      get() = config?.getBoolean("feature_folders_enabled") ?: (defaults["feature_folders_enabled"] == "true")
+    val twoFaEnabled: Boolean        get() = config?.getBoolean("feature_2fa_enabled") ?: (defaults["feature_2fa_enabled"] == "true")
+    val avatarsEnabled: Boolean      get() = config?.getBoolean("feature_avatars_enabled") ?: (defaults["feature_avatars_enabled"] == "true")
+    val pushPollEnabled: Boolean     get() = config?.getBoolean("feature_push_poll_enabled") ?: (defaults["feature_push_poll_enabled"] == "true")
 
     // Ограничения
-    val maxAttachmentSizeMb: Long    get() = config.getLong("max_attachment_size_mb")
-    val maxAttachmentCount: Long     get() = config.getLong("max_attachment_count")
-    val maxRecipientsCount: Long     get() = config.getLong("max_recipients_count")
-    val inboxPageSize: Long          get() = config.getLong("inbox_page_size")
+    val maxAttachmentSizeMb: Long    get() = config?.getLong("max_attachment_size_mb") ?: defaults["max_attachment_size_mb"]?.toLongOrNull() ?: 25L
+    val maxAttachmentCount: Long     get() = config?.getLong("max_attachment_count") ?: defaults["max_attachment_count"]?.toLongOrNull() ?: 10L
+    val maxRecipientsCount: Long     get() = config?.getLong("max_recipients_count") ?: defaults["max_recipients_count"]?.toLongOrNull() ?: 50L
+    val inboxPageSize: Long          get() = config?.getLong("inbox_page_size") ?: defaults["inbox_page_size"]?.toLongOrNull() ?: 20L
 
     // Уведомления
-    val pollIntervalMinutes: Long    get() = config.getLong("notification_poll_interval_minutes")
-    val notificationsDefaultOn: Boolean get() = config.getBoolean("notification_enabled_by_default")
+    val pollIntervalMinutes: Long    get() = config?.getLong("notification_poll_interval_minutes") ?: defaults["notification_poll_interval_minutes"]?.toLongOrNull() ?: 1L
+    val notificationsDefaultOn: Boolean get() = config?.getBoolean("notification_enabled_by_default") ?: (defaults["notification_enabled_by_default"] == "true")
 
     // Внешний вид
-    val forceTheme: String           get() = config.getString("force_theme")
-    val accentColor: String          get() = config.getString("accent_color")
+    val forceTheme: String           get() = config?.getString("force_theme") ?: defaults["force_theme"] ?: ""
+    val accentColor: String          get() = config?.getString("accent_color") ?: defaults["accent_color"] ?: ""
 
     // Промо баннер
     val promoBannerEnabled: Boolean get() {
-        val boolVal = config.getBoolean("promo_banner_enabled")
-        val strVal = config.getString("promo_banner_enabled").trim().lowercase()
+        val boolVal = config?.getBoolean("promo_banner_enabled") ?: (defaults["promo_banner_enabled"] == "true")
+        val strVal = (config?.getString("promo_banner_enabled") ?: defaults["promo_banner_enabled"] ?: "").trim().lowercase()
         val isExplicitTrue = boolVal || strVal in listOf("true", "1", "yes", "on")
         val isExplicitFalse = strVal in listOf("false", "0", "no", "off")
         if (isExplicitFalse) return false
-        // Если указано медиа или текст промо — автоматически считаем баннер включенным
         return isExplicitTrue || promoBannerMediaUrl.isNotBlank() || promoBannerText.isNotBlank()
     }
 
     val promoBannerText: String get() {
-        val v = config.getString("promo_banner_text").trim()
+        val v = (config?.getString("promo_banner_text") ?: defaults["promo_banner_text"] ?: "").trim()
         if (v.isNotBlank()) return v
-        return config.getString("promoBannerText").trim()
+        return (config?.getString("promoBannerText") ?: "").trim()
     }
 
     val promoBannerUrl: String get() {
-        val v = config.getString("promo_banner_url").trim()
+        val v = (config?.getString("promo_banner_url") ?: defaults["promo_banner_url"] ?: "").trim()
         if (v.isNotBlank()) return v
-        return config.getString("promoBannerUrl").trim()
+        return (config?.getString("promoBannerUrl") ?: "").trim()
     }
 
     val promoBannerColor: String get() {
-        val v = config.getString("promo_banner_color").trim()
+        val v = (config?.getString("promo_banner_color") ?: defaults["promo_banner_color"] ?: "").trim()
         if (v.isNotBlank()) return v
-        return config.getString("promoBannerColor").trim()
+        return (config?.getString("promoBannerColor") ?: "").trim()
     }
 
     val promoBannerMediaUrl: String get() {
-        val raw = config.getString("promo_banner_media_url").trim()
-            .ifBlank { config.getString("promoBannerMediaUrl").trim() }
-            .ifBlank { config.getString("promo_media_url").trim() }
+        val raw = (config?.getString("promo_banner_media_url") ?: defaults["promo_banner_media_url"] ?: "").trim()
+            .ifBlank { (config?.getString("promoBannerMediaUrl") ?: "").trim() }
+            .ifBlank { (config?.getString("promo_media_url") ?: "").trim() }
 
-        // Автоматически нормализуем GitHub raw ссылки для прямого CDN стриминга
         if (raw.contains("github.com/") && raw.contains("/raw/")) {
             return raw.replace("github.com/", "raw.githubusercontent.com/").replace("/raw/", "/")
         }
@@ -230,22 +235,22 @@ object RemoteConfigManager {
     }
 
     val promoBannerSoundDefault: Boolean get() =
-        config.getBoolean("promo_banner_sound_enabled") ||
-        config.getString("promo_banner_sound_enabled").trim().lowercase() in listOf("true", "1", "yes", "on")
+        (config?.getBoolean("promo_banner_sound_enabled") ?: (defaults["promo_banner_sound_enabled"] == "true")) ||
+        (config?.getString("promo_banner_sound_enabled") ?: defaults["promo_banner_sound_enabled"] ?: "").trim().lowercase() in listOf("true", "1", "yes", "on")
 
     // Минимальная версия
-    val minAppVersionCode: Long      get() = config.getLong("min_app_version_code")
-    val updateRequiredMessage: String get() = config.getString("update_required_message")
-    val updateUrl: String            get() = config.getString("update_url")
+    val minAppVersionCode: Long      get() = config?.getLong("min_app_version_code") ?: defaults["min_app_version_code"]?.toLongOrNull() ?: 1L
+    val updateRequiredMessage: String get() = config?.getString("update_required_message") ?: defaults["update_required_message"] ?: ""
+    val updateUrl: String            get() = config?.getString("update_url") ?: defaults["update_url"] ?: ""
 
     // API
-    val apiBaseUrl: String           get() = config.getString("api_base_url")
-    val apiTimeoutSeconds: Long      get() = config.getLong("api_timeout_seconds")
-    val apiRetryCount: Long          get() = config.getLong("api_retry_count")
+    val apiBaseUrl: String           get() = config?.getString("api_base_url") ?: defaults["api_base_url"] ?: "https://api.xyecoc.com/request"
+    val apiTimeoutSeconds: Long      get() = config?.getLong("api_timeout_seconds") ?: defaults["api_timeout_seconds"]?.toLongOrNull() ?: 30L
+    val apiRetryCount: Long          get() = config?.getLong("api_retry_count") ?: defaults["api_retry_count"]?.toLongOrNull() ?: 3L
 
     // Кэш
-    val avatarCacheSizeMb: Long      get() = config.getLong("avatar_cache_size_mb")
-    val avatarCacheTtlHours: Long    get() = config.getLong("avatar_cache_ttl_hours")
+    val avatarCacheSizeMb: Long      get() = config?.getLong("avatar_cache_size_mb") ?: defaults["avatar_cache_size_mb"]?.toLongOrNull() ?: 25L
+    val avatarCacheTtlHours: Long    get() = config?.getLong("avatar_cache_ttl_hours") ?: defaults["avatar_cache_ttl_hours"]?.toLongOrNull() ?: 24L
 
     // ─── Проверка обновления ──────────────────────────────────────────────────
     fun isUpdateRequired(currentVersionCode: Int): Boolean {

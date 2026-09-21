@@ -1,12 +1,22 @@
 package com.xyecoc.mail.data.model
 
+import androidx.compose.runtime.Immutable
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.google.gson.Gson
 import com.google.gson.JsonElement
 import com.google.gson.annotations.SerializedName
 
-@Entity(tableName = "mails")
+@Immutable
+@Entity(
+    tableName = "mails",
+    indices = [
+        Index(value = ["folder", "id"]),
+        Index(value = ["folder", "read"]),
+        Index(value = ["folder"])
+    ]
+)
 data class MailItem(
     @PrimaryKey val id: Long,
     val subject: String = "",
@@ -21,6 +31,36 @@ data class MailItem(
     val important: Boolean = false,
     @SerializedName("tag_name") val tagName: String? = null,
     @SerializedName("tag_color") val tagColor: String? = null,
+    val folder: String = "inbox",
+    val hasAttachments: Boolean = false
+) {
+    fun getDisplayName(): String {
+        return fromName.ifBlank { sender.ifBlank { fromEmail.ifBlank { "Неизвестный" } } }
+    }
+
+    fun getDisplaySubject(): String {
+        return subject.ifBlank { snippet.ifBlank { "Без темы" } }
+    }
+}
+
+/**
+ * Lightweight projection for inbox list — excludes the heavy `message` column.
+ * Maps to the same `mails` table via Room's automatic column matching.
+ */
+@Immutable
+data class MailPreview(
+    val id: Long,
+    val subject: String = "",
+    val snippet: String = "",
+    val sender: String = "",
+    val fromName: String = "",
+    val fromEmail: String = "",
+    val to: String = "",
+    val createdAt: String = "",
+    val read: Boolean = false,
+    val important: Boolean = false,
+    val tagName: String? = null,
+    val tagColor: String? = null,
     val folder: String = "inbox",
     val hasAttachments: Boolean = false
 ) {
@@ -73,6 +113,7 @@ data class MailDetails(
     }
 }
 
+@Immutable
 @Entity(tableName = "folders")
 data class Folder(
     @PrimaryKey val id: Long,
@@ -82,6 +123,7 @@ data class Folder(
     val unreadCount: Int = 0
 )
 
+@Immutable
 @Entity(tableName = "tags")
 data class Tag(
     @PrimaryKey val id: Long,
@@ -91,6 +133,7 @@ data class Tag(
     val contains: String? = null
 )
 
+@Immutable
 @Entity(tableName = "filters")
 data class FilterItem(
     @PrimaryKey val id: Long,
@@ -100,6 +143,7 @@ data class FilterItem(
     val action: String = "move"
 )
 
+@Immutable
 @Entity(tableName = "aliases")
 data class AliasAddress(
     @PrimaryKey val id: Long,
@@ -127,6 +171,7 @@ data class SecurityInfo(
     val deletedAt: String? = null
 )
 
+@Immutable
 @Entity(tableName = "feedbacks")
 data class FeedbackItem(
     @PrimaryKey val id: Long,

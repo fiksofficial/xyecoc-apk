@@ -40,7 +40,21 @@ object MailAlarmScheduler {
         )
 
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            // Используем setAlarmClock для точного пробуждения без троттлинга Doze (обход Doze и гарантия 1-мин интервала)
+            val showIntent = PendingIntent.getActivity(
+                context,
+                0,
+                Intent(context, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            alarmManager.setAlarmClock(
+                AlarmManager.AlarmClockInfo(triggerAtMillis, showIntent),
+                pendingIntent
+            )
+            Log.d(TAG, "Scheduled next exact mail alarm in $userMinutes min via setAlarmClock")
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to schedule exact mail alarm via setAlarmClock, trying fallback", e)
+            try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     if (alarmManager.canScheduleExactAlarms()) {
                         alarmManager.setExactAndAllowWhileIdle(
@@ -49,43 +63,27 @@ object MailAlarmScheduler {
                             pendingIntent
                         )
                     } else {
-                        // Если exact alarms не разрешены, используем setAlarmClock для точного пробуждения без 15-минутного троттлинга Doze
-                        val showIntent = PendingIntent.getActivity(
-                            context,
-                            0,
-                            Intent(context, MainActivity::class.java),
-                            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                        )
-                        alarmManager.setAlarmClock(
-                            AlarmManager.AlarmClockInfo(triggerAtMillis, showIntent),
+                        alarmManager.setAndAllowWhileIdle(
+                            AlarmManager.RTC_WAKEUP,
+                            triggerAtMillis,
                             pendingIntent
                         )
                     }
-                } else {
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     alarmManager.setExactAndAllowWhileIdle(
                         AlarmManager.RTC_WAKEUP,
                         triggerAtMillis,
                         pendingIntent
                     )
+                } else {
+                    alarmManager.set(
+                        AlarmManager.RTC_WAKEUP,
+                        triggerAtMillis,
+                        pendingIntent
+                    )
                 }
-            } else {
-                alarmManager.set(
-                    AlarmManager.RTC_WAKEUP,
-                    triggerAtMillis,
-                    pendingIntent
-                )
-            }
-            Log.d(TAG, "Scheduled next exact mail alarm in $userMinutes min")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to schedule exact mail alarm", e)
-            try {
-                alarmManager.setAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    triggerAtMillis,
-                    pendingIntent
-                )
             } catch (e2: Exception) {
-                Log.e(TAG, "Fallback setAndAllowWhileIdle also failed", e2)
+                Log.e(TAG, "Fallback also failed", e2)
             }
         }
     }

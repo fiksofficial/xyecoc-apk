@@ -20,21 +20,26 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val mailId = intent.getLongExtra(EXTRA_MAIL_ID, -1L)
         if (mailId == -1L) return
 
+        val pendingResult = goAsync()
         val mailRepo = MailRepository()
         
         CoroutineScope(Dispatchers.IO).launch {
-            when (intent.action) {
-                ACTION_MARK_READ -> {
-                    mailRepo.performMailAction(mailId, "read")
+            try {
+                when (intent.action) {
+                    ACTION_MARK_READ -> {
+                        mailRepo.performMailAction(mailId, "read")
+                    }
+                    ACTION_DELETE -> {
+                        mailRepo.performMailAction(mailId, "delete")
+                    }
                 }
-                ACTION_DELETE -> {
-                    mailRepo.performMailAction(mailId, "delete")
-                }
+                
+                // Cancel notification
+                val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                notificationManager.cancel(com.xyecoc.mail.util.NotificationHelper.getNotificationId(mailId))
+            } finally {
+                pendingResult.finish()
             }
-            
-            // Cancel notification
-            val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            notificationManager.cancel(com.xyecoc.mail.util.NotificationHelper.getNotificationId(mailId))
         }
     }
 }

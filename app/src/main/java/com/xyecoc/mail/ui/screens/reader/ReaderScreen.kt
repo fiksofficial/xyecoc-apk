@@ -33,6 +33,7 @@ import com.xyecoc.mail.util.DateUtils
 import com.xyecoc.mail.util.GravatarUtils
 import coil.compose.AsyncImage
 import androidx.compose.ui.layout.ContentScale
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
 fun ReaderScreen(
@@ -41,9 +42,9 @@ fun ReaderScreen(
     onReplyClick: (to: String, subject: String, quotedBody: String) -> Unit,
     viewModel: ReaderViewModel = viewModel()
 ) {
-    val mailDetails by viewModel.mailDetails.collectAsState()
-    val htmlContent by viewModel.htmlContent.collectAsState()
-    val isLoading by viewModel.isLoading.collectAsState()
+    val mailDetails by viewModel.mailDetails.collectAsStateWithLifecycle()
+    val htmlContent by viewModel.htmlContent.collectAsStateWithLifecycle()
+    val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
     var showActionMenu by remember { mutableStateOf(false) }
     var showFolderDialog by remember { mutableStateOf(false) }
     var showTagDialog by remember { mutableStateOf(false) }
@@ -220,7 +221,9 @@ fun ReaderScreen(
                     "<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"><style>body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: " + textColor + "; background-color: " + bgColor + "; margin: 16px; padding: 0; line-height: 1.6; font-size: 16px; word-break: break-word; } img { max-width: 100% !important; height: auto !important; border-radius: 8px; } table { max-width: 100% !important; } a { color: " + linkColor + "; text-decoration: underline; } blockquote { margin: 12px 0; padding-left: 12px; border-left: 3px solid #888; color: #888; }</style></head><body>" + cleanedContent + "</body></html>"
                 }
 
-                val bgColorInt = if (isDark) android.graphics.Color.parseColor("#121212") else android.graphics.Color.parseColor("#FFFFFF")
+                val bgColorInt = remember(isDark) {
+                    if (isDark) android.graphics.Color.parseColor("#121212") else android.graphics.Color.parseColor("#FFFFFF")
+                }
 
                 AndroidView(
                     factory = { ctx ->
@@ -299,14 +302,19 @@ fun ReaderScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(modifier = Modifier.height(8.dp))
+                        val token = remember { XyecocApp.instance.securePrefs.getToken() ?: "" }
                         androidx.compose.foundation.lazy.LazyRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(validAttachments.size) { index ->
+                            items(
+                                count = validAttachments.size,
+                                key = { validAttachments[it].id }
+                            ) { index ->
                                 val attach = validAttachments[index]
-                                val token = XyecocApp.instance.securePrefs.getToken() ?: ""
-                                val downloadUrl = "https://cdn.xyecoc.com/data/attachments/mails/" + (attach.createdAt.split("T").firstOrNull() ?: "") + "/" + attach.id + "." + attach.extension + "?token=" + token
+                                val downloadUrl = remember(attach.id) {
+                                    "https://cdn.xyecoc.com/data/attachments/mails/" + (attach.createdAt.split("T").firstOrNull() ?: "") + "/" + attach.id + "." + attach.extension + "?token=" + token
+                                }
                                 AssistChip(
                                     onClick = {
                                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl))
@@ -324,7 +332,7 @@ fun ReaderScreen(
     }
 
     if (showFolderDialog) {
-        val folders by viewModel.folders.collectAsState()
+        val folders by viewModel.folders.collectAsStateWithLifecycle()
         AlertDialog(
             onDismissRequest = { showFolderDialog = false },
             title = { Text("Выберите папку") },
@@ -353,7 +361,7 @@ fun ReaderScreen(
     }
 
     if (showTagDialog) {
-        val tags by viewModel.tags.collectAsState()
+        val tags by viewModel.tags.collectAsStateWithLifecycle()
         AlertDialog(
             onDismissRequest = { showTagDialog = false },
             title = { Text("Выберите ярлык") },

@@ -25,6 +25,7 @@ import androidx.compose.ui.autofill.AutofillType
 import androidx.compose.ui.text.input.ImeAction
 import com.xyecoc.mail.util.autofillField
 import com.xyecoc.mail.util.AutofillUtils
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
 fun LoginScreen(
@@ -37,7 +38,7 @@ fun LoginScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(uiState) {
         when (val state = uiState) {
@@ -170,7 +171,7 @@ fun RegisterScreen(
     var emailPrefix by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var passwordRepeat by remember { mutableStateOf("") }
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     val context = androidx.compose.ui.platform.LocalContext.current
 
@@ -341,7 +342,7 @@ fun TwoFactorScreen(
     viewModel: AuthViewModel = viewModel()
 ) {
     var code by remember { mutableStateOf("") }
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     val context = androidx.compose.ui.platform.LocalContext.current
 
@@ -426,7 +427,7 @@ fun ForgotPasswordScreen(
     var email by remember { mutableStateOf("") }
     var reserveEmail by remember { mutableStateOf("") }
     var supportMsg by remember { mutableStateOf("") }
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     Scaffold(
         topBar = {

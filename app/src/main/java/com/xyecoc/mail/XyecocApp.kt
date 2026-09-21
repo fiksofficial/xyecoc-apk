@@ -23,12 +23,23 @@ class XyecocApp : Application(), ImageLoaderFactory {
     lateinit var networkMonitor: NetworkMonitor
         private set
 
+    lateinit var offlineActionDispatcher: com.xyecoc.mail.data.api.OfflineActionDispatcher
+        private set
+
     override fun onCreate() {
         super.onCreate()
         instance = this
         database = AppDatabase.getInstance(this)
         securePrefs = SecurePrefs(this)
         networkMonitor = NetworkMonitor(this)
+
+        offlineActionDispatcher = com.xyecoc.mail.data.api.OfflineActionDispatcher(
+            context = this,
+            db = database,
+            api = com.xyecoc.mail.data.api.ApiService(),
+            prefs = securePrefs,
+            networkMonitor = networkMonitor
+        )
 
         // Firebase initialization
         FirebaseApp.initializeApp(this)
@@ -49,6 +60,7 @@ class XyecocApp : Application(), ImageLoaderFactory {
         com.xyecoc.mail.service.MailForegroundService.stop(this)
 
         // Подключаем WebSocket для живых уведомлений пока приложение работает
+        com.xyecoc.mail.data.api.SocketManager.shared.attachNetworkMonitor(networkMonitor)
         val initialToken = securePrefs.getToken()
         if (!initialToken.isNullOrBlank()) {
             com.xyecoc.mail.data.api.SocketManager.shared.connect(initialToken)
@@ -57,7 +69,7 @@ class XyecocApp : Application(), ImageLoaderFactory {
         // Моментальные уведомления через WebSocket если сокет активен
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
             com.xyecoc.mail.data.api.SocketManager.shared.mailUpdatesFlow.collect { update ->
-                if (update.error == null && update.mails != null) {
+                if (update.isSuccess() && update.mails != null) {
                     val unread = update.mails.filter { !it.read }
                     for (mail in unread.take(5)) {
                         com.xyecoc.mail.util.NotificationHelper.showNewMailNotification(instance, mail)

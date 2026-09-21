@@ -122,25 +122,13 @@ class InboxViewModel(
     init {
         refresh()
         val token = XyecocApp.instance.securePrefs.getToken()
-        mailRepo.socketManager.connect(token)
+        mailRepo.socketManager.ensureConnected(token)
         
         // Слушаем живые обновления из WebSocket
         viewModelScope.launch {
             mailRepo.mailUpdates.collect { update ->
-                if (update.error == null) {
+                if (update.isSuccess()) {
                     mailRepo.applySocketUpdate(update)
-                }
-            }
-        }
-
-        // Автоматический фоновый опрос каждые 12 секунд пока открыт экран входящих
-        viewModelScope.launch {
-            while (coroutineContext.isActive) {
-                delay(12_000L)
-                if (_searchQuery.value.isBlank() && _currentFolder.value == "inbox") {
-                    try {
-                        mailRepo.fetchMails(folder = "inbox")
-                    } catch (_: Exception) {}
                 }
             }
         }
@@ -410,7 +398,7 @@ class SettingsViewModel(
                 _signature.value = prof.signature ?: ""
             }
             val sec = settingsRepo.getSecurityInfo()
-            if (sec.error == null) {
+            if (sec.isSuccess()) {
                 _securityInfo.value = SecurityInfo(
                     twoFactor = sec.twoFactor != null,
                     reserveEmail = sec.reserveEmail,

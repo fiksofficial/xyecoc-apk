@@ -18,14 +18,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xyecoc.mail.ui.viewmodel.SupportViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
 fun SupportScreen(
     onNavigateBack: () -> Unit,
     viewModel: SupportViewModel = viewModel()
 ) {
-    val feedbacks by viewModel.feedbacks.collectAsState()
-    val isSending by viewModel.isSending.collectAsState()
+    val feedbacks by viewModel.feedbacks.collectAsStateWithLifecycle()
+    val isSending by viewModel.isSending.collectAsStateWithLifecycle()
     var showCreateDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
 

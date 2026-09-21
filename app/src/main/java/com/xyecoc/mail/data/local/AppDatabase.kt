@@ -5,11 +5,21 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
+import com.xyecoc.mail.data.local.entity.PendingAction
 import com.xyecoc.mail.data.model.*
 
 @Database(
-    entities = [MailItem::class, Folder::class, Tag::class, FilterItem::class, AliasAddress::class, FeedbackItem::class, UserAccount::class],
-    version = 3,
+    entities = [
+        MailItem::class,
+        Folder::class,
+        Tag::class,
+        FilterItem::class,
+        AliasAddress::class,
+        FeedbackItem::class,
+        UserAccount::class,
+        PendingAction::class
+    ],
+    version = 5,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -22,6 +32,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun aliasDao(): AliasDao
     abstract fun feedbackDao(): FeedbackDao
     abstract fun accountDao(): AccountDao
+    abstract fun pendingActionDao(): PendingActionDao
 
     companion object {
         @Volatile

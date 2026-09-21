@@ -39,6 +39,7 @@ import androidx.compose.ui.autofill.AutofillType
 import com.xyecoc.mail.util.autofillField
 import com.xyecoc.mail.util.AutofillUtils
 import com.xyecoc.mail.ui.components.PermissionUtils
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
 fun SettingsScreen(
@@ -48,7 +49,7 @@ fun SettingsScreen(
 ) {
     var selectedTab by remember { mutableStateOf(0) }
     val rc = com.xyecoc.mail.util.RemoteConfigManager
-    val configTick by rc.configUpdates.collectAsState()
+    val configTick by rc.configUpdates.collectAsStateWithLifecycle()
     val tabs = remember(rc.twoFaEnabled, rc.foldersEnabled, rc.aliasesEnabled, configTick) {
         mutableListOf<Pair<String, @Composable () -> Unit>>().apply {
             add("Профиль" to { ProfileTab(viewModel = viewModel, onLoggedOut = onLoggedOut) })
@@ -66,7 +67,7 @@ fun SettingsScreen(
             add("О приложении" to { AboutTab() })
         }
     }
-    val statusMsg by viewModel.statusMessage.collectAsState()
+    val statusMsg by viewModel.statusMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(statusMsg) {
@@ -119,8 +120,8 @@ fun ProfileTab(viewModel: SettingsViewModel, onLoggedOut: () -> Unit) {
     var firstName by remember { mutableStateOf("") }
     var lastName by remember { mutableStateOf("") }
     var signature by remember { mutableStateOf("") }
-    val profileName by viewModel.profileName.collectAsState()
-    val currentSig by viewModel.signature.collectAsState()
+    val profileName by viewModel.profileName.collectAsStateWithLifecycle()
+    val currentSig by viewModel.signature.collectAsStateWithLifecycle()
 
     var selectedTheme by remember { mutableStateOf(XyecocApp.instance.securePrefs.getThemeMode()) }
     var selectedAvatarProvider by remember { mutableStateOf(XyecocApp.instance.securePrefs.getAvatarProvider()) }
@@ -271,8 +272,8 @@ fun ProfileTab(viewModel: SettingsViewModel, onLoggedOut: () -> Unit) {
 @Composable
 fun SecurityTab(viewModel: SettingsViewModel) {
     val context = LocalContext.current
-    val secInfo by viewModel.securityInfo.collectAsState()
-    val qrData by viewModel.qrData.collectAsState()
+    val secInfo by viewModel.securityInfo.collectAsStateWithLifecycle()
+    val qrData by viewModel.qrData.collectAsStateWithLifecycle()
 
     var oldPass by remember { mutableStateOf("") }
     var newPass by remember { mutableStateOf("") }
@@ -617,8 +618,8 @@ fun SecurityTab(viewModel: SettingsViewModel) {
 
 @Composable
 fun FoldersTagsTab(viewModel: SettingsViewModel) {
-    val folders by viewModel.folders.collectAsState()
-    val tags by viewModel.tags.collectAsState()
+    val folders by viewModel.folders.collectAsStateWithLifecycle()
+    val tags by viewModel.tags.collectAsStateWithLifecycle()
 
     var folderName by remember { mutableStateOf("") }
     var tagName by remember { mutableStateOf("") }
@@ -724,7 +725,7 @@ fun FoldersTagsTab(viewModel: SettingsViewModel) {
 
 @Composable
 fun FiltersTab(viewModel: SettingsViewModel) {
-    val filters by viewModel.filters.collectAsState()
+    val filters by viewModel.filters.collectAsStateWithLifecycle()
 
     var fromPattern by remember { mutableStateOf("") }
     var containsPattern by remember { mutableStateOf("") }
@@ -817,7 +818,7 @@ fun FiltersTab(viewModel: SettingsViewModel) {
 
 @Composable
 fun AliasesTab(viewModel: SettingsViewModel) {
-    val aliases by viewModel.aliases.collectAsState()
+    val aliases by viewModel.aliases.collectAsStateWithLifecycle()
     var newAlias by remember { mutableStateOf("") }
 
     Column(

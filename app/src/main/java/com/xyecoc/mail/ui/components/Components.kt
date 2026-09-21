@@ -125,11 +125,13 @@ fun MailListItem(
 
                 if (!mail.tagName.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(4.dp))
-                    val tagColorParsed = try {
-                        val hex = mail.tagColor?.removePrefix("#") ?: "3B51B5"
-                        Color(android.graphics.Color.parseColor("#$hex"))
-                    } catch (e: Exception) {
-                        MaterialTheme.colorScheme.primary
+                    val tagColorParsed = androidx.compose.runtime.remember(mail.tagColor) {
+                        try {
+                            val hex = mail.tagColor?.removePrefix("#") ?: "3B51B5"
+                            Color(android.graphics.Color.parseColor("#$hex"))
+                        } catch (e: Exception) {
+                            Color(0xFF3B51B5)
+                        }
                     }
                     Surface(
                         shape = RoundedCornerShape(4.dp),

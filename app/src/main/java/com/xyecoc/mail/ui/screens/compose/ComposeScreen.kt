@@ -25,6 +25,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xyecoc.mail.XyecocApp
 import com.xyecoc.mail.data.model.Attachment
 import com.xyecoc.mail.ui.viewmodel.ComposeViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -40,9 +41,9 @@ fun ComposeScreen(
     var subject by remember { mutableStateOf(pendingData?.subject?.ifBlank { initialSubject } ?: initialSubject) }
     var body by remember { mutableStateOf(TextFieldValue(pendingData?.body?.ifBlank { initialBody } ?: initialBody)) }
     val attachments = remember { mutableStateListOf<Attachment>() }
-    val isSending by viewModel.isSending.collectAsState()
-    val signature by viewModel.signature.collectAsState()
-    val aliases by viewModel.aliases.collectAsState()
+    val isSending by viewModel.isSending.collectAsStateWithLifecycle()
+    val signature by viewModel.signature.collectAsStateWithLifecycle()
+    val aliases by viewModel.aliases.collectAsStateWithLifecycle()
     val primaryEmail = remember { XyecocApp.instance.securePrefs.getEmail() ?: "" }
 
     var selectedSender by remember { mutableStateOf(primaryEmail) }

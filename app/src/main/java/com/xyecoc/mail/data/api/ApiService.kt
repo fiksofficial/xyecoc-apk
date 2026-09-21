@@ -6,130 +6,174 @@ import com.google.gson.GsonBuilder
 import com.google.gson.reflect.TypeToken
 import com.xyecoc.mail.data.model.ApiResponse
 import com.xyecoc.mail.data.model.RequestPayload
+import com.xyecoc.mail.util.RemoteConfigManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.logging.HttpLoggingInterceptor
 import java.util.concurrent.TimeUnit
-import com.xyecoc.mail.util.RemoteConfigManager
 
 class ApiService(
     val baseUrl: String = "https://api.xyecoc.com",
-    val cdnUrl: String = "https://cdn.xyecoc.com"
+    val cdnUrl: String = "https://cdn.xyecoc.com",
+    val client: OkHttpClient = sharedClient,
+    private val tokenProvider: () -> String? = {
+        runCatching { com.xyecoc.mail.XyecocApp.instance.securePrefs.getToken() }.getOrNull()
+    },
+    private val tokenSaver: (String) -> Unit = { token ->
+        runCatching {
+            com.xyecoc.mail.XyecocApp.instance.securePrefs.saveToken(token)
+            SocketManager.shared.updateToken(token)
+        }
+    }
 ) {
-    private val gson = GsonBuilder().serializeNulls().create()
+    private val gson: Gson = GsonBuilder().serializeNulls().create()
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private fun getEffectiveUrl(): String {
-        val rcUrl = RemoteConfigManager.apiBaseUrl
+        if (baseUrl != "https://api.xyecoc.com") {
+            return if (baseUrl.endsWith("/request") || baseUrl.endsWith("/")) {
+                if (baseUrl.endsWith("/request")) baseUrl else "${baseUrl}request"
+            } else {
+                "$baseUrl/request"
+            }
+        }
+        val rcUrl = try { RemoteConfigManager.apiBaseUrl } catch (_: Throwable) { "" }
         return if (rcUrl.isNotBlank()) rcUrl else "$baseUrl/request"
     }
-
-    val client: OkHttpClient
-        get() {
-            val timeout = RemoteConfigManager.apiTimeoutSeconds.coerceIn(5L, 120L)
-            return OkHttpClient.Builder()
-                .connectTimeout(timeout, TimeUnit.SECONDS)
-                .readTimeout(timeout, TimeUnit.SECONDS)
-                .writeTimeout(timeout, TimeUnit.SECONDS)
-                .addInterceptor(HttpLoggingInterceptor { message ->
-                    Log.d("XyecocApi", message)
-                }.apply {
-                    level = HttpLoggingInterceptor.Level.BODY
-                })
-                .build()
-        }
 
     suspend fun <T> request(
         payload: RequestPayload,
         typeToken: TypeToken<ApiResponse<T>>,
         canRetryAuth: Boolean = true
-    ): ApiResponse<T> =
-        withContext(Dispatchers.IO) {
-            val maxRetries = RemoteConfigManager.apiRetryCount.toInt().coerceIn(1, 5)
-            var attempt = 0
-            var lastError = "Network error"
+    ): ApiResponse<T> = withContext(Dispatchers.IO) {
+        val maxRetries = try {
+            RemoteConfigManager.apiRetryCount.toInt().coerceIn(1, 5)
+        } catch (_: Throwable) {
+            3
+        }
+        var attempt = 0
+        var lastError = "Network error"
 
-            // Автоматически подставляем актуальный токен, если он пуст
-            val effectiveToken = if (payload.token.isNotBlank()) {
-                payload.token
-            } else {
-                com.xyecoc.mail.XyecocApp.instance.securePrefs.getToken() ?: ""
-            }
-            val effectivePayload = if (payload.token != effectiveToken && effectiveToken.isNotBlank()) {
-                payload.copy(token = effectiveToken)
-            } else {
-                payload
-            }
+        val effectiveToken = if (payload.token.isNotBlank()) {
+            payload.token
+        } else {
+            tokenProvider() ?: ""
+        }
+        val effectivePayload = if (payload.token != effectiveToken && effectiveToken.isNotBlank()) {
+            payload.copy(token = effectiveToken)
+        } else {
+            payload
+        }
 
-            while (attempt < maxRetries) {
-                attempt++
-                try {
-                    val jsonBody = gson.toJson(effectivePayload)
-                    val request = Request.Builder()
-                        .url(getEffectiveUrl())
-                        .header("Cache-Control", "no-transform")
-                        .post(jsonBody.toRequestBody(jsonMediaType))
-                        .build()
+        while (attempt < maxRetries) {
+            attempt++
+            try {
+                val jsonBody = gson.toJson(effectivePayload)
+                val request = Request.Builder()
+                    .url(getEffectiveUrl())
+                    .header("Cache-Control", "no-transform")
+                    .post(jsonBody.toRequestBody(jsonMediaType))
+                    .build()
 
-                    val response = client.newCall(request).execute()
-                    val responseBody = response.body?.string() ?: ""
+                val response = client.newCall(request).execute()
+                val responseBody = response.body?.string() ?: ""
 
-                    if (response.isSuccessful && responseBody.isNotBlank()) {
-                        val parsed = gson.fromJson<ApiResponse<T>>(responseBody, typeToken.type)
-                        
-                        // Проверяем ошибку авторизации или истечения токена (Разделы 4.2 и 4.3 API Reference)
-                        val msg = parsed.message?.lowercase() ?: ""
-                        val isAuthError = parsed.status == 0 && (msg.contains("authenticate") || msg.contains("expired"))
-                        if (isAuthError && canRetryAuth && effectivePayload.action != "refresh-token" && effectivePayload.action != "authorization") {
-                            Log.w("XyecocApi", "Token expired or auth error ($msg). Refreshing token...")
-                            val newToken = tryRefreshToken(effectiveToken)
-                            if (!newToken.isNullOrBlank()) {
-                                Log.d("XyecocApi", "Token refreshed successfully. Retrying request...")
-                                return@withContext request(effectivePayload.copy(token = newToken), typeToken, canRetryAuth = false)
-                            }
+                if (response.isSuccessful && responseBody.isNotBlank()) {
+                    val parsed = gson.fromJson<ApiResponse<T>>(responseBody, typeToken.type)
+
+                    val msg = parsed.message?.lowercase() ?: ""
+                    val isAuthError = parsed.status == 0 && (msg.contains("authenticate") || msg.contains("expired"))
+                    if (isAuthError && canRetryAuth && effectivePayload.action != "refresh-token" && effectivePayload.action != "authorization") {
+                        Log.w("XyecocApi", "Token expired or auth error ($msg). Refreshing token...")
+                        val newToken = tryRefreshToken(effectiveToken)
+                        if (!newToken.isNullOrBlank()) {
+                            Log.d("XyecocApi", "Token refreshed successfully. Retrying request...")
+                            return@withContext request(effectivePayload.copy(token = newToken), typeToken, canRetryAuth = false)
                         }
-                        return@withContext parsed
-                    } else {
-                        lastError = "HTTP error: ${response.code}"
                     }
-                } catch (e: Exception) {
-                    Log.e("XyecocApi", "Attempt $attempt/$maxRetries failed: ${e.message}", e)
-                    lastError = e.localizedMessage ?: "Network error"
+
+                    return@withContext if (parsed.status != 1 && parsed.error.isNullOrBlank()) {
+                        parsed.copy(error = parsed.message ?: "Request failed with status ${parsed.status}")
+                    } else {
+                        parsed
+                    }
+                } else {
+                    lastError = "HTTP error: ${response.code}"
+                    break
                 }
+            } catch (e: Exception) {
+                Log.e("XyecocApi", "Attempt $attempt/$maxRetries failed: ${e.message}", e)
+                lastError = e.localizedMessage ?: "Network error"
             }
-            ApiResponse(status = 0, message = lastError)
+        }
+        ApiResponse(status = 0, message = lastError, error = lastError)
+    }
+
+    internal suspend fun tryRefreshToken(oldToken: String): String? = refreshMutex.withLock {
+        withContext(Dispatchers.IO) {
+            if (oldToken.isBlank()) return@withContext null
+
+            val currentToken = tokenProvider() ?: ""
+            if (currentToken.isNotBlank() && currentToken != oldToken) {
+                Log.d("XyecocApi", "Token was refreshed by another coroutine, reusing new token")
+                return@withContext currentToken
+            }
+
+            try {
+                val refreshPayload = RequestPayload(
+                    service = "account",
+                    action = "refresh-token",
+                    data = mapOf("token" to oldToken)
+                )
+                val jsonBody = gson.toJson(refreshPayload)
+                val request = Request.Builder()
+                    .url(getEffectiveUrl())
+                    .post(jsonBody.toRequestBody(jsonMediaType))
+                    .build()
+                val response = client.newCall(request).execute()
+                val body = response.body?.string() ?: ""
+                if (response.isSuccessful && body.isNotBlank()) {
+                    val resp = gson.fromJson<ApiResponse<Any>>(body, object : TypeToken<ApiResponse<Any>>() {}.type)
+                    val newToken = resp.extractToken()
+                    if (resp.isSuccess() && !newToken.isNullOrBlank()) {
+                        tokenSaver(newToken)
+                        return@withContext newToken
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e("XyecocApi", "Token refresh request failed", e)
+            }
+            null
+        }
+    }
+
+    companion object {
+        val sharedConnectionPool = ConnectionPool(5, 5L, TimeUnit.MINUTES)
+        private val refreshMutex = Mutex()
+
+        val sharedClient: OkHttpClient by lazy {
+            buildDefaultClient()
         }
 
-    private suspend fun tryRefreshToken(oldToken: String): String? = withContext(Dispatchers.IO) {
-        if (oldToken.isBlank()) return@withContext null
-        try {
-            val refreshPayload = RequestPayload(
-                service = "account",
-                action = "refresh-token",
-                data = mapOf("token" to oldToken)
-            )
-            val jsonBody = gson.toJson(refreshPayload)
-            val request = Request.Builder()
-                .url(getEffectiveUrl())
-                .post(jsonBody.toRequestBody(jsonMediaType))
-                .build()
-            val response = client.newCall(request).execute()
-            val body = response.body?.string() ?: ""
-            if (response.isSuccessful && body.isNotBlank()) {
-                val resp = gson.fromJson<ApiResponse<Any>>(body, object : TypeToken<ApiResponse<Any>>() {}.type)
-                val newToken = resp.extractToken()
-                if (resp.isSuccess() && !newToken.isNullOrBlank()) {
-                    com.xyecoc.mail.XyecocApp.instance.securePrefs.saveToken(newToken)
-                    return@withContext newToken
-                }
+        fun buildDefaultClient(): OkHttpClient {
+            val timeout = try {
+                RemoteConfigManager.apiTimeoutSeconds.coerceIn(5L, 120L)
+            } catch (_: Throwable) {
+                30L
             }
-        } catch (e: Exception) {
-            Log.e("XyecocApi", "Token refresh request failed", e)
+            return OkHttpClient.Builder()
+                .connectionPool(sharedConnectionPool)
+                .connectTimeout(timeout, TimeUnit.SECONDS)
+                .readTimeout(timeout, TimeUnit.SECONDS)
+                .writeTimeout(timeout, TimeUnit.SECONDS)
+                .addInterceptor(SanitizingLoggingInterceptor())
+                .build()
         }
-        null
     }
 }

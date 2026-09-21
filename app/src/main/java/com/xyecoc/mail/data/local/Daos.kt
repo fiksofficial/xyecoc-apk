@@ -9,6 +9,16 @@ interface MailDao {
     @Query("SELECT * FROM mails WHERE folder = :folder ORDER BY id DESC")
     fun getMailsByFolder(folder: String): Flow<List<MailItem>>
 
+    @Query("SELECT * FROM mails WHERE folder = :folder ORDER BY id DESC LIMIT :limit OFFSET :offset")
+    fun getMailsByFolderPaged(folder: String, limit: Int, offset: Int): Flow<List<MailItem>>
+
+    @Query("""
+        SELECT id, subject, snippet, sender, fromName, fromEmail, `to`, createdAt,
+               read, important, tagName, tagColor, folder, hasAttachments
+        FROM mails WHERE folder = :folder ORDER BY id DESC
+    """)
+    fun getMailPreviewsByFolder(folder: String): Flow<List<MailPreview>>
+
     @Query("SELECT * FROM mails WHERE id = :mailId")
     suspend fun getMailById(mailId: Long): MailItem?
 
@@ -39,9 +49,11 @@ interface MailDao {
     @Query("SELECT COUNT(*) FROM mails WHERE folder = :folder AND read = 0")
     fun getUnreadCount(folder: String = "inbox"): Flow<Int>
 
+    @Transaction
     @Query("DELETE FROM mails WHERE folder = :folder AND id >= :minId AND id NOT IN (:fetchedIds)")
     suspend fun deleteMailsNotInList(folder: String, minId: Long, fetchedIds: List<Long>)
 
+    @Transaction
     @Query("DELETE FROM mails WHERE folder = :folder AND id >= :minId AND id <= :maxId AND id NOT IN (:fetchedIds)")
     suspend fun deleteMailsNotInListRange(folder: String, minId: Long, maxId: Long, fetchedIds: List<Long>)
 
@@ -50,6 +62,16 @@ interface MailDao {
 
     @Query("SELECT id FROM mails WHERE folder = :folder")
     suspend fun getMailIdsByFolder(folder: String = "inbox"): List<Long>
+
+    @Query("UPDATE mails SET read = 1 WHERE folder = :folder")
+    suspend fun markFolderAsRead(folder: String)
+
+    @Query("SELECT id FROM mails WHERE folder = :folder AND read = 0")
+    suspend fun getUnreadMailIdsByFolder(folder: String): List<Long>
+
+    /** Delete cached mails older than [cutoffTimestamp] (epoch-ms formatted as string in createdAt). */
+    @Query("DELETE FROM mails WHERE createdAt < :cutoffTimestamp AND folder NOT IN ('drafts', 'outbox')")
+    suspend fun pruneOlderThan(cutoffTimestamp: String): Int
 }
 
 @Dao
@@ -65,6 +87,13 @@ interface FolderDao {
 
     @Query("DELETE FROM folders")
     suspend fun clearAll()
+
+    /** Atomically replace all folders in a single transaction. */
+    @Transaction
+    suspend fun replaceAll(folders: List<Folder>) {
+        clearAll()
+        insertFolders(folders)
+    }
 }
 
 @Dao
@@ -80,6 +109,13 @@ interface TagDao {
 
     @Query("DELETE FROM tags")
     suspend fun clearAll()
+
+    /** Atomically replace all tags in a single transaction. */
+    @Transaction
+    suspend fun replaceAll(tags: List<Tag>) {
+        clearAll()
+        insertTags(tags)
+    }
 }
 
 @Dao
@@ -95,6 +131,13 @@ interface FilterDao {
 
     @Query("DELETE FROM filters")
     suspend fun clearAll()
+
+    /** Atomically replace all filters in a single transaction. */
+    @Transaction
+    suspend fun replaceAll(filters: List<FilterItem>) {
+        clearAll()
+        insertFilters(filters)
+    }
 }
 
 @Dao
@@ -110,6 +153,13 @@ interface AliasDao {
 
     @Query("DELETE FROM aliases")
     suspend fun clearAll()
+
+    /** Atomically replace all aliases in a single transaction. */
+    @Transaction
+    suspend fun replaceAll(aliases: List<AliasAddress>) {
+        clearAll()
+        insertAliases(aliases)
+    }
 }
 
 @Dao

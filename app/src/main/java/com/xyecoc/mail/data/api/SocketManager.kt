@@ -2,49 +2,208 @@ package com.xyecoc.mail.data.api
 
 import android.util.Log
 import com.google.gson.Gson
-import com.google.gson.JsonObject
 import com.google.gson.reflect.TypeToken
 import com.xyecoc.mail.data.model.ApiResponse
-import com.xyecoc.mail.data.model.MailItem
 import com.xyecoc.mail.data.model.RequestPayload
+import com.xyecoc.mail.util.INetworkMonitor
+import com.xyecoc.mail.util.NetworkTransition
 import io.socket.client.IO
 import io.socket.client.Socket
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
+enum class SocketConnectionState {
+    DISCONNECTED,
+    CONNECTING,
+    CONNECTED,
+    RECONNECTING
+}
+
 class SocketManager(
-    private val socketUrl: String = "wss://api.xyecoc.com"
+    private val socketUrl: String = "wss://api.xyecoc.com",
+    private val backoffCalculator: BackoffCalculator = BackoffCalculator(
+        initialDelayMs = 1000L,
+        factor = 2.0,
+        maxDelayMs = 30000L,
+        jitterFactor = 0.5
+    ),
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
+    private val scope = CoroutineScope(dispatcher + SupervisorJob())
     private var socket: Socket? = null
     private val gson = Gson()
+
+    private var currentToken: String? = null
+    private var reconnectAttempts = 0
+    private var reconnectJob: Job? = null
+    private var networkMonitorJob: Job? = null
+    private var networkMonitor: INetworkMonitor? = null
+
+    private val _connectionState = MutableStateFlow(SocketConnectionState.DISCONNECTED)
+    val connectionState: StateFlow<SocketConnectionState> = _connectionState.asStateFlow()
 
     private val _mailUpdatesFlow = MutableSharedFlow<ApiResponse<Any>>(extraBufferCapacity = 64)
     val mailUpdatesFlow: SharedFlow<ApiResponse<Any>> = _mailUpdatesFlow.asSharedFlow()
 
-    fun connect(token: String?) {
-        disconnect()
-        try {
-            val opts = IO.Options().apply {
-                query = "token=${token ?: ""}"
-                auth = mapOf("token" to (token ?: ""))
-                transports = arrayOf("websocket", "polling")
-                reconnection = true
-                reconnectionAttempts = Int.MAX_VALUE
-                reconnectionDelay = 1000
-                timeout = 20000
+    fun attachNetworkMonitor(monitor: INetworkMonitor) {
+        this.networkMonitor = monitor
+        networkMonitorJob?.cancel()
+        networkMonitorJob = scope.launch {
+            monitor.networkTransitions.collect { transition ->
+                when (transition) {
+                    is NetworkTransition.Available -> {
+                        Log.d("SocketManager", "Network available (${transition.type}), triggering immediate reconnect")
+                        if (currentToken != null && _connectionState.value != SocketConnectionState.CONNECTED) {
+                            reconnect(immediate = true)
+                        }
+                    }
+                    is NetworkTransition.Changed -> {
+                        Log.d("SocketManager", "Network handover from ${transition.from} to ${transition.to}, triggering immediate reconnect")
+                        if (currentToken != null) {
+                            reconnect(immediate = true)
+                        }
+                    }
+                    is NetworkTransition.Lost -> {
+                        Log.d("SocketManager", "Network lost, pausing socket reconnection")
+                        pauseReconnection()
+                    }
+                }
             }
+        }
+    }
+
+    fun connect(token: String?) {
+        if (!token.isNullOrBlank()) {
+            currentToken = token
+        }
+        val effectiveToken = currentToken
+        if (effectiveToken.isNullOrBlank()) {
+            Log.w("SocketManager", "Cannot connect: No valid token available")
+            return
+        }
+        reconnectJob?.cancel()
+        reconnectAttempts = 0
+        connectInternal(effectiveToken)
+    }
+
+    fun ensureConnected(token: String?) {
+        if (!token.isNullOrBlank()) {
+            currentToken = token
+        }
+        if (_connectionState.value == SocketConnectionState.DISCONNECTED) {
+            connect(currentToken)
+        }
+    }
+
+    fun updateToken(newToken: String?) {
+        if (newToken.isNullOrBlank()) {
+            currentToken = null
+            disconnect()
+            return
+        }
+        val tokenChanged = currentToken != newToken
+        currentToken = newToken
+        if (tokenChanged) {
+            Log.d("SocketManager", "JWT token updated. Reconnecting socket with refreshed credentials.")
+            if (_connectionState.value != SocketConnectionState.DISCONNECTED) {
+                reconnect(immediate = true)
+            }
+        }
+    }
+
+    fun reconnect(immediate: Boolean = false) {
+        val effectiveToken = currentToken
+        if (effectiveToken.isNullOrBlank()) {
+            Log.w("SocketManager", "Cannot reconnect: No token available")
+            return
+        }
+
+        reconnectJob?.cancel()
+
+        if (immediate) {
+            reconnectAttempts = 0
+            connectInternal(effectiveToken)
+            return
+        }
+
+        val isOnline = networkMonitor?.isConnected?.value ?: true
+        if (!isOnline) {
+            Log.d("SocketManager", "Offline: Reconnect deferred until network becomes available")
+            _connectionState.value = SocketConnectionState.DISCONNECTED
+            return
+        }
+
+        _connectionState.value = SocketConnectionState.RECONNECTING
+        val delayMs = backoffCalculator.getDelayWithJitter(reconnectAttempts)
+        Log.d("SocketManager", "Scheduling reconnect attempt $reconnectAttempts after ${delayMs}ms")
+
+        reconnectJob = scope.launch {
+            delay(delayMs)
+            reconnectAttempts++
+            connectInternal(effectiveToken)
+        }
+    }
+
+    private fun pauseReconnection() {
+        reconnectJob?.cancel()
+        try {
+            socket?.disconnect()
+            socket?.off()
+        } catch (_: Exception) {}
+        socket = null
+        _connectionState.value = SocketConnectionState.DISCONNECTED
+    }
+
+    @Synchronized
+    private fun connectInternal(token: String) {
+        try {
+            socket?.disconnect()
+            socket?.off()
+            socket = null
+
+            _connectionState.value = SocketConnectionState.CONNECTING
+
+            val opts = IO.Options().apply {
+                query = "token=$token"
+                auth = mapOf("token" to token)
+                transports = arrayOf("websocket", "polling")
+                reconnection = false // Handled by SocketManager with exponential backoff & jitter
+                timeout = 20000L
+            }
+
             socket = IO.socket(socketUrl, opts).apply {
                 on(Socket.EVENT_CONNECT) {
-                    Log.d("SocketManager", "Connected to WebSocket")
+                    Log.d("SocketManager", "Connected to WebSocket successfully")
+                    _connectionState.value = SocketConnectionState.CONNECTED
+                    reconnectAttempts = 0
                 }
-                on(Socket.EVENT_DISCONNECT) {
-                    Log.d("SocketManager", "Disconnected from WebSocket")
+                on(Socket.EVENT_DISCONNECT) { args ->
+                    val reason = args.getOrNull(0)?.toString() ?: "unknown"
+                    Log.d("SocketManager", "Disconnected from WebSocket (reason: $reason)")
+                    _connectionState.value = SocketConnectionState.DISCONNECTED
+                    if (reason != "io client disconnect") {
+                        reconnect(immediate = false)
+                    }
                 }
                 on(Socket.EVENT_CONNECT_ERROR) { args ->
-                    Log.w("SocketManager", "Socket connection error: ${args.getOrNull(0)}")
+                    val error = args.getOrNull(0)?.toString() ?: "unknown"
+                    Log.w("SocketManager", "Socket connection error: $error")
+                    _connectionState.value = SocketConnectionState.DISCONNECTED
+                    reconnect(immediate = false)
                 }
+
                 val handleIncoming: (Array<Any>) -> Unit = { args ->
                     val data = args.getOrNull(0)
                     if (data != null) {
@@ -63,10 +222,13 @@ class SocketManager(
                 on("new_mail") { handleIncoming(it) }
                 on("mails") { handleIncoming(it) }
                 on("notification") { handleIncoming(it) }
+
                 connect()
             }
         } catch (e: Exception) {
-            Log.e("SocketManager", "Socket init error", e)
+            Log.e("SocketManager", "Socket initialization error", e)
+            _connectionState.value = SocketConnectionState.DISCONNECTED
+            reconnect(immediate = false)
         }
     }
 
@@ -81,9 +243,16 @@ class SocketManager(
     }
 
     fun disconnect() {
-        socket?.disconnect()
-        socket?.off()
+        reconnectJob?.cancel()
+        reconnectAttempts = 0
+        try {
+            socket?.disconnect()
+            socket?.off()
+        } catch (e: Exception) {
+            Log.w("SocketManager", "Error during disconnect", e)
+        }
         socket = null
+        _connectionState.value = SocketConnectionState.DISCONNECTED
     }
 
     companion object {
