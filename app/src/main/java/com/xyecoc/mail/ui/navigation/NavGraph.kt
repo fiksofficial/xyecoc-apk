@@ -63,6 +63,14 @@ fun AppNavGraph() {
         }
     }
 
+    androidx.compose.runtime.LaunchedEffect(hasToken) {
+        if (!hasToken) {
+            navController.navigate(Screen.Login) {
+                popUpTo(0) { inclusive = true }
+            }
+        }
+    }
+
     NavHost(
         navController = navController,
         startDestination = startDestination

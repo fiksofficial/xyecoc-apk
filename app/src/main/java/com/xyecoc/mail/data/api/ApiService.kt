@@ -78,6 +78,11 @@ class ApiService(
                 val request = Request.Builder()
                     .url(getEffectiveUrl())
                     .header("Cache-Control", "no-transform")
+                    .apply {
+                        if (effectiveToken.isNotBlank()) {
+                            header("Cookie", "authorization=$effectiveToken")
+                        }
+                    }
                     .post(jsonBody.toRequestBody(jsonMediaType))
                     .build()
 
@@ -88,7 +93,10 @@ class ApiService(
                     val parsed = gson.fromJson<ApiResponse<T>>(responseBody, typeToken.type)
 
                     val msg = parsed.message?.lowercase() ?: ""
-                    val isAuthError = parsed.status == 0 && (msg.contains("authenticate") || msg.contains("expired"))
+                    val isAuthError = (parsed.status == 0 && (msg.contains("authenticate") || msg.contains("expired") || msg.contains("invalid token") || msg.contains("token"))) ||
+                        (parsed.security == "private" && parsed.mails == null && parsed.data == null && parsed.folders == null) ||
+                        (parsed.status == null && responseBody.contains("\"security\":\"private\"") && !responseBody.contains("\"mails\""))
+
                     if (isAuthError && canRetryAuth && effectivePayload.action != "refresh-token" && effectivePayload.action != "authorization") {
                         Log.w("XyecocApi", "Token expired or auth error ($msg). Refreshing token...")
                         val newToken = tryRefreshToken(effectiveToken)
@@ -98,8 +106,10 @@ class ApiService(
                         }
                     }
 
-                    return@withContext if (parsed.status != 1 && parsed.error.isNullOrBlank()) {
-                        parsed.copy(error = parsed.message ?: "Request failed with status ${parsed.status}")
+                    return@withContext if (parsed.status == 0 && parsed.error.isNullOrBlank()) {
+                        parsed.copy(error = parsed.message ?: "Request failed with status 0")
+                    } else if (isAuthError && parsed.error.isNullOrBlank()) {
+                        parsed.copy(error = "Authentication required", status = 0)
                     } else {
                         parsed
                     }

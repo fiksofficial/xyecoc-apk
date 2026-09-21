@@ -215,9 +215,15 @@ data class ApiResponse<T>(
     @SerializedName("storage_total") val storageTotal: Long? = null,
     val qr: String? = null,
     @SerializedName("qr_image") val qrImage: String? = null,
-    val secret: String? = null
+    val secret: String? = null,
+    val security: String? = null
 ) {
-    fun isSuccess(): Boolean = status == 1
+    fun isSuccess(): Boolean {
+        if (error != null) return false
+        if (status == 0) return false
+        if (status == 1) return true
+        return mails != null || folders != null || tags != null || filters != null || addresses != null || questions != null || data != null || !token.isNullOrBlank()
+    }
 
     fun extractToken(): String? {
         if (!token.isNullOrBlank()) return token

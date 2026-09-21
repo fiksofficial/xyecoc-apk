@@ -153,7 +153,7 @@ class MailRepository(
     val mailUpdates: SharedFlow<ApiResponse<Any>> get() = socketManager.mailUpdatesFlow
 
     suspend fun applySocketUpdate(update: ApiResponse<Any>) = withContext(Dispatchers.IO) {
-        if (!update.isSuccess()) return@withContext
+        if (!update.isSuccess() && update.mails == null && update.folders == null && update.tags == null) return@withContext
         update.mails?.let { mails ->
             db.mailDao().insertMails(mails.map { it.copy(folder = "inbox") })
         }
@@ -202,7 +202,7 @@ class MailRepository(
             page = page
         )
         val response = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
-        if (response.isSuccess()) {
+        if (response.isSuccess() || (response.error == null && response.mails != null)) {
             response.mails?.let { mails ->
                 db.mailDao().insertMails(mails.map { it.copy(folder = folder) })
                 

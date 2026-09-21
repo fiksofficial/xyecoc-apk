@@ -40,12 +40,12 @@ fun InboxScreen(
     onSupportClick: () -> Unit,
     viewModel: InboxViewModel = viewModel()
 ) {
-    val mails by viewModel.mails.collectAsStateWithLifecycle()
-    val folders by viewModel.folders.collectAsStateWithLifecycle()
-    val tags by viewModel.tags.collectAsStateWithLifecycle()
-    val currentFolder by viewModel.currentFolder.collectAsStateWithLifecycle()
-    val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
-    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val mails by viewModel.mails.collectAsState()
+    val folders by viewModel.folders.collectAsState()
+    val tags by viewModel.tags.collectAsState()
+    val currentFolder by viewModel.currentFolder.collectAsState()
+    val isRefreshing by viewModel.isRefreshing.collectAsState()
+    val searchQuery by viewModel.searchQuery.collectAsState()
 
     var filterUnreadOnly by remember { mutableStateOf(false) }
 
@@ -54,10 +54,8 @@ fun InboxScreen(
     val userEmail = remember { XyecocApp.instance.securePrefs.getEmail() ?: "User" }
     var showAboutDialog by remember { mutableStateOf(false) }
 
-    val displayedMails by remember(mails, filterUnreadOnly) {
-        derivedStateOf {
-            if (filterUnreadOnly) mails.filter { !it.read } else mails
-        }
+    val displayedMails = remember(mails, filterUnreadOnly) {
+        if (filterUnreadOnly) mails.filter { !it.read } else mails
     }
 
     val listState = rememberLazyListState()
@@ -395,7 +393,7 @@ fun InboxScreen(
             ) {
                 val context = androidx.compose.ui.platform.LocalContext.current
                 val rc = com.xyecoc.mail.util.RemoteConfigManager
-                val configTick by rc.configUpdates.collectAsStateWithLifecycle(initialValue = 0L)
+                val configTick by rc.configUpdates.collectAsState(initial = 0L)
 
                 Column(modifier = Modifier.fillMaxSize()) {
                     // 1. Технические работы

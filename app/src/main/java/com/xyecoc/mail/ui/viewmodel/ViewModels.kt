@@ -111,13 +111,13 @@ class InboxViewModel(
                 (it.snippet != null && it.snippet.contains(query, ignoreCase = true))
             }
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val folders: StateFlow<List<Folder>> = mailRepo.getLocalFolders()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val tags: StateFlow<List<Tag>> = mailRepo.getLocalTags()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     init {
         refresh()
@@ -127,9 +127,17 @@ class InboxViewModel(
         // Слушаем живые обновления из WebSocket
         viewModelScope.launch {
             mailRepo.mailUpdates.collect { update ->
-                if (update.isSuccess()) {
+                if (update.isSuccess() || update.mails != null) {
                     mailRepo.applySocketUpdate(update)
                 }
+            }
+        }
+
+        // Периодическое фоновое обновление раз в 30 секунд при открытом экране
+        viewModelScope.launch {
+            while (isActive) {
+                kotlinx.coroutines.delay(30000L)
+                mailRepo.fetchMails(folder = _currentFolder.value, searchText = _searchQuery.value.ifBlank { null })
             }
         }
 

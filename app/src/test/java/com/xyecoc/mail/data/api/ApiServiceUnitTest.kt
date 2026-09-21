@@ -109,6 +109,20 @@ class ApiServiceUnitTest {
         assertEquals("Only one refresh-token request should be executed despite concurrent 401s", 1, refreshRequests.size)
     }
 
+    @Test
+    fun testMailListResponseWithoutStatusFieldIsSuccessful() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"mails":[{"id":42,"subject":"Hello World"}]}"""))
+
+        val api = ApiService(baseUrl = server.url("/").toString(), client = shortTimeoutClient())
+        val response = api.request(RequestPayload(service = "mail", action = "default"), object : TypeToken<ApiResponse<Any>>() {})
+
+        assertTrue("Response with mails list must be successful even if status is null", response.isSuccess())
+        assertNull("Error must remain null for successful mail responses", response.error)
+        assertNotNull(response.mails)
+        assertEquals(1, response.mails?.size)
+        assertEquals(42L, response.mails?.first()?.id)
+    }
+
     private fun shortTimeoutClient() = ApiService.sharedClient.newBuilder()
         .connectTimeout(500, TimeUnit.MILLISECONDS)
         .readTimeout(500, TimeUnit.MILLISECONDS)
