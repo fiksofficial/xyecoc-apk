@@ -140,10 +140,10 @@ class ApiService(
                         }
                     }
 
-                    return@withContext if (parsed.status == 0 && parsed.error.isNullOrBlank()) {
-                        parsed.copy(error = parsed.message ?: "Request failed with status 0")
-                    } else if (isAuthError && parsed.error.isNullOrBlank()) {
+                    return@withContext if (isAuthError && parsed.error.isNullOrBlank()) {
                         parsed.copy(error = "Authentication required", status = 0)
+                    } else if (parsed.status == 0 && parsed.error.isNullOrBlank()) {
+                        parsed.copy(error = parsed.message ?: "Request failed with status 0")
                     } else {
                         parsed
                     }
@@ -343,12 +343,18 @@ class ApiService(
         val sharedConnectionPool = ConnectionPool(5, 5L, TimeUnit.MINUTES)
         private val refreshMutex = Mutex()
         private val refreshStateLock = Any()
+        private const val MAX_REFRESHED_TOKEN_HISTORY = 32
         private val refreshedTokensBySource = AtomicReference<Map<String, String>>(emptyMap())
 
         private fun rememberRefresh(source: String, result: String) {
             while (true) {
                 val previous = refreshedTokensBySource.get()
-                if (refreshedTokensBySource.compareAndSet(previous, previous + (source to result))) return
+                val base = if (previous.size >= MAX_REFRESHED_TOKEN_HISTORY && !previous.containsKey(source)) {
+                    previous.entries.drop(previous.size - MAX_REFRESHED_TOKEN_HISTORY + 1).associate { it.key to it.value }
+                } else {
+                    previous
+                }
+                if (refreshedTokensBySource.compareAndSet(previous, base + (source to result))) return
             }
         }
 

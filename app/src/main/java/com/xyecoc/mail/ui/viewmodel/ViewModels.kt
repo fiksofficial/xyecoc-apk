@@ -139,10 +139,14 @@ class InboxViewModel(
         
         // Слушаем живые обновления из WebSocket
         viewModelScope.launch {
-            mailRepo.mailUpdates.collect { update ->
-                if (update.isSuccess() || update.mails != null) {
-                    mailRepo.applySocketUpdate(update)
+            try {
+                mailRepo.mailUpdates.collect { update ->
+                    if (update.isSuccess() || update.mails != null) {
+                        mailRepo.applySocketUpdate(update)
+                    }
                 }
+            } catch (e: Throwable) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
             }
         }
 
@@ -169,6 +173,7 @@ class InboxViewModel(
     }
 
     private var refreshJob: kotlinx.coroutines.Job? = null
+    private var refreshGeneration: Long = 0L
 
     fun selectFolder(folder: String) {
         if (_currentFolder.value == folder) return
@@ -184,6 +189,7 @@ class InboxViewModel(
 
     fun refresh() {
         refreshJob?.cancel()
+        val generation = ++refreshGeneration
         refreshJob = viewModelScope.launch {
             _isRefreshing.value = true
             try {
@@ -191,7 +197,7 @@ class InboxViewModel(
             } catch (_: kotlinx.coroutines.CancellationException) {
                 // Expected cancellation on rapid folder switch or search input
             } finally {
-                if (refreshJob === coroutineContext[kotlinx.coroutines.Job]) {
+                if (refreshGeneration == generation) {
                     _isRefreshing.value = false
                 }
             }
