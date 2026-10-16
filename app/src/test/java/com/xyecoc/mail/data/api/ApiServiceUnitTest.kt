@@ -3,16 +3,21 @@ package com.xyecoc.mail.data.api
 import com.google.gson.reflect.TypeToken
 import com.xyecoc.mail.data.model.ApiResponse
 import com.xyecoc.mail.data.model.RequestPayload
+import com.xyecoc.mail.data.model.MailItem
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import java.util.concurrent.TimeUnit
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 
 class ApiServiceUnitTest {
 
@@ -54,6 +59,43 @@ class ApiServiceUnitTest {
     }
 
     @Test
+    fun testRequestUrlUsesApiEndpoint() {
+        val api = ApiService(baseUrl = "https://api.xyecoc.com")
+        assertEquals("https://api.xyecoc.com/request", api.effectiveRequestUrl())
+    }
+
+    @Test
+    fun testRequestUrlNormalizesRemoteConfigEndpoint() {
+        val api = ApiService(baseUrl = "https://example.test/api/request")
+        assertEquals("https://example.test/api/request", api.effectiveRequestUrl())
+    }
+
+    @Test
+    fun testRequestUrlTrimsTrailingSlashAfterRequestPath() {
+        val api = ApiService(baseUrl = "https://example.test/api/request/")
+        assertEquals("https://example.test/api/request", api.effectiveRequestUrl())
+    }
+
+    @Test
+    fun retryDelayHonorsRetryAfterAndCapsLongWaits() {
+        assertEquals(3_000L, ApiService.retryDelayMs(attempt = 2, retryAfterSeconds = 3L))
+        assertEquals(30_000L, ApiService.retryDelayMs(attempt = 2, retryAfterSeconds = 120L))
+        assertEquals(1_000L, ApiService.retryDelayMs(attempt = 2, retryAfterSeconds = null))
+    }
+
+    @Test
+    fun parsesRetryAfterDeltaAndHttpDate() {
+        assertEquals(4L, ApiService.parseRetryAfterSeconds("4"))
+        assertEquals(0L, ApiService.parseRetryAfterSeconds("-4"))
+        val futureHttpDate = ZonedDateTime.now(java.time.ZoneOffset.UTC).plusSeconds(90)
+            .format(DateTimeFormatter.RFC_1123_DATE_TIME)
+        val parsedHttpDate = ApiService.parseRetryAfterSeconds(futureHttpDate)
+        assertNotNull(parsedHttpDate)
+        assertTrue(parsedHttpDate!! >= 0L)
+        assertNull(ApiService.parseRetryAfterSeconds("invalid"))
+    }
+
+    @Test
     fun testNetworkFailureProducesExplicitFailureAndNonNullError() = runTest {
         server.shutdown() // Force network connection failure
 
@@ -69,27 +111,162 @@ class ApiServiceUnitTest {
     @Test
     fun testHttp500ProducesExplicitFailureAndNonNullError() = runTest {
         server.enqueue(MockResponse().setResponseCode(500))
+        server.enqueue(MockResponse().setResponseCode(500))
+        server.enqueue(MockResponse().setResponseCode(500))
 
         val api = ApiService(baseUrl = server.url("/").toString(), client = shortTimeoutClient())
-        val response = api.request(RequestPayload(service = "test", action = "test"), object : TypeToken<ApiResponse<Any>>() {})
+        val response = api.request(RequestPayload(service = "mail", action = "default"), object : TypeToken<ApiResponse<Any>>() {})
 
         assertFalse(response.isSuccess())
         assertEquals(0, response.status)
         assertNotNull(response.error)
         assertTrue(response.error!!.contains("500"))
+        assertEquals(3, server.requestCount)
+        assertEquals(500, response.httpStatusCode)
+    }
+
+    @Test
+    fun testHttp400IsNotRetried() = runTest {
+        server.enqueue(MockResponse().setResponseCode(400).setBody("bad request"))
+        val api = ApiService(baseUrl = server.url("/").toString(), client = shortTimeoutClient())
+
+        val response = api.request(
+            RequestPayload(service = "mail", action = "message-new"),
+            object : TypeToken<ApiResponse<Any>>() {}
+        )
+
+        assertEquals(400, response.httpStatusCode)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun testHttp401RefreshesAndRetriesWithNewToken() = runTest {
+        var token = "expired.token.value"
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"status":0,"message":"expired"}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status":1,"data":{"token":"fresh.token.value"}}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status":1,"message":"OK"}"""))
+
+        val api = ApiService(
+            baseUrl = server.url("/").toString(),
+            client = shortTimeoutClient(),
+            tokenProvider = { token },
+            tokenSaver = { token = it }
+        )
+        val response = api.request(
+            RequestPayload(service = "mail", action = "default"),
+            object : TypeToken<ApiResponse<Any>>() {}
+        )
+
+        assertTrue(response.isSuccess())
+        assertEquals("fresh.token.value", token)
+        val requests = (1..server.requestCount).map { server.takeRequest() }
+        assertTrue(requests[1].body.readUtf8().contains("refresh-token"))
+        assertEquals("authorization=expired.token.value", requests[1].getHeader("Cookie"))
+        assertTrue(requests[2].body.readUtf8().contains("fresh.token.value"))
+    }
+
+    @Test
+    fun testMalformedJsonDoesNotRetryMutation() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("not-json"))
+        val api = ApiService(baseUrl = server.url("/").toString(), client = shortTimeoutClient())
+
+        val response = api.request(
+            RequestPayload(service = "mail", action = "message-new"),
+            object : TypeToken<ApiResponse<Any>>() {}
+        )
+
+        assertFalse(response.isSuccess())
+        assertEquals("Malformed response must not resubmit a mutation", 1, server.requestCount)
+    }
+
+    @Test
+    fun testNetworkFailureDoesNotRetryMutation() = runTest {
+        server.shutdown()
+        val api = ApiService(baseUrl = "http://127.0.0.1:19998", client = shortTimeoutClient())
+
+        val response = api.request(
+            RequestPayload(service = "mail", action = "message-new"),
+            object : TypeToken<ApiResponse<Any>>() {}
+        )
+
+        assertFalse(response.isSuccess())
+    }
+
+    @Test
+    fun testSuccessfulPrivateResponseDoesNotAttemptAuthRefresh() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status":1,"security":"private","tags":[]}"""))
+        val api = ApiService(
+            baseUrl = server.url("/").toString(),
+            client = shortTimeoutClient(),
+            tokenProvider = { "valid-token" }
+        )
+
+        val response = api.request(
+            RequestPayload(service = "mail", action = "tags"),
+            object : TypeToken<ApiResponse<Any>>() {}
+        )
+
+        assertTrue(response.isSuccess())
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun securityPrivateAccountResponseWithoutStatusIsSuccessfulAndDoesNotRefresh() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody(
+            """{"id":39140,"email":"user@example.test","two_factor":"SEED","reserve_email":"backup@example.test","security":"private","service":"account","action":"security"}"""
+        ))
+        val api = ApiService(
+            baseUrl = server.url("/").toString(),
+            client = shortTimeoutClient(),
+            tokenProvider = { "valid-token" }
+        )
+
+        val response = api.request(
+            RequestPayload(service = "account", action = "security"),
+            object : TypeToken<ApiResponse<Any>>() {}
+        )
+
+        assertTrue(response.isSuccess())
+        assertTrue(response.isTwoFactorEnabled())
+        assertEquals("backup@example.test", response.reserveEmail)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun requestSerializerOmitsAbsentTopLevelFieldsButPreservesPayloadData() {
+        val json = ApiService.serializeRequest(
+            RequestPayload(service = "account", action = "security", token = "t")
+        )
+        assertTrue(json.contains("\"token\":\"t\""))
+        assertFalse(json.contains("\"draft\""))
+        assertFalse(json.contains("\"draft_id\""))
+        assertFalse(json.contains("\"page\""))
+        assertFalse(json.contains("\"search_text\""))
+        assertTrue(json.contains("\"data\":null"))
     }
 
     @Test
     fun testConcurrent401OnlyTriggersSingleRefreshTokenRequest() = runTest {
         var token = "expired_token"
-        // 1. Initial requests return 401 / expired token
-        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status": 0, "message": "token expired"}"""))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status": 0, "message": "token expired"}"""))
-        // 2. Token refresh response
-        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status": 1, "token": "refreshed_token_456"}"""))
-        // 3. Retried requests with new token
-        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status": 1, "message": "OK_1"}"""))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status": 1, "message": "OK_2"}"""))
+        val initialFailures = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val refreshCount = java.util.concurrent.atomic.AtomicInteger()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = request.body.readUtf8()
+                if (body.contains("refresh-token") || body.contains("\"action\": \"refresh-token\"")) {
+                    refreshCount.incrementAndGet()
+                    return MockResponse().setResponseCode(200)
+                        .setBody("""{"status":1,"token":"refreshed_token_456"}""")
+                }
+                val action = if (body.contains("\"action\":\"read\"")) "read" else "delete"
+                val requestToken = if (body.contains("refreshed_token_456")) "fresh" else "expired"
+                if (requestToken == "expired" && initialFailures.add(action)) {
+                    return MockResponse().setResponseCode(401)
+                        .setBody("""{"status":0,"message":"token expired"}""")
+                }
+                return MockResponse().setResponseCode(200).setBody("""{"status":1,"message":"OK"}""")
+            }
+        }
 
         val api = ApiService(
             baseUrl = server.url("/").toString(),
@@ -105,8 +282,7 @@ class ApiServiceUnitTest {
         assertEquals("refreshed_token_456", token)
         assertTrue(results.all { it.isSuccess() })
 
-        val refreshRequests = (1..server.requestCount).map { server.takeRequest() }.filter { it.body.readUtf8().contains("refresh-token") }
-        assertEquals("Only one refresh-token request should be executed despite concurrent 401s", 1, refreshRequests.size)
+        assertEquals("Only one refresh-token request should be executed despite concurrent 401s", 1, refreshCount.get())
     }
 
     @Test
@@ -121,6 +297,166 @@ class ApiServiceUnitTest {
         assertNotNull(response.mails)
         assertEquals(1, response.mails?.size)
         assertEquals(42L, response.mails?.first()?.id)
+    }
+
+    @Test
+    fun testSecurityPrivateWithoutStatusTriggersTokenRefreshAndRetries() = runTest {
+        var token = "expired_token_123"
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"security": "private"}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status": 1, "token": "fresh_token_789"}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status": 1, "message": "OK"}"""))
+
+        val api = ApiService(
+            baseUrl = server.url("/").toString(),
+            client = shortTimeoutClient(),
+            tokenProvider = { token },
+            tokenSaver = { token = it }
+        )
+
+        val response = api.request(
+            RequestPayload(service = "mail", action = "default"),
+            object : TypeToken<ApiResponse<Any>>() {}
+        )
+
+        assertTrue(response.isSuccess())
+        assertEquals("fresh_token_789", token)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun testAuthErrorWithoutStatusFieldTriggersTokenRefresh() = runTest {
+        var token = "expired_token_val"
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"message":"token expired","error":"token expired"}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status":1,"token":"new_valid_token"}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status":1,"message":"OK"}"""))
+
+        val api = ApiService(
+            baseUrl = server.url("/").toString(),
+            client = shortTimeoutClient(),
+            tokenProvider = { token },
+            tokenSaver = { token = it }
+        )
+
+        val response = api.request(
+            RequestPayload(service = "mail", action = "default"),
+            object : TypeToken<ApiResponse<Any>>() {}
+        )
+
+        assertTrue("Request must succeed after token refresh", response.isSuccess())
+        assertEquals("new_valid_token", token)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun testCdnHttp401TriggersTokenRefreshAndRetries() = runTest {
+        var token = "expired_cdn_token"
+        val cdnServer = MockWebServer()
+        cdnServer.start()
+        try {
+            // CDN call 1 -> 401
+            cdnServer.enqueue(MockResponse().setResponseCode(401).setBody("Unauthorized"))
+            // API refresh call -> 200 with new token
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status": 1, "token": "refreshed_cdn_jwt"}"""))
+            // CDN call 2 (retry) -> 200 with HTML
+            cdnServer.enqueue(MockResponse().setResponseCode(200).setBody("<div>Test Email Body</div>"))
+
+            val api = ApiService(
+                baseUrl = server.url("/").toString(),
+                cdnUrl = cdnServer.url("/").toString(),
+                client = shortTimeoutClient(),
+                tokenProvider = { token },
+                tokenSaver = { token = it }
+            )
+
+            val html = api.fetchMailBodyHtml(mailId = 100L)
+            assertEquals("<div>Test Email Body</div>", html)
+            assertEquals("refreshed_cdn_jwt", token)
+            assertEquals(2, cdnServer.requestCount)
+            assertEquals(1, server.requestCount)
+        } finally {
+            cdnServer.shutdown()
+        }
+    }
+
+    @Test
+    fun testCdnSecurityPrivateTriggersTokenRefreshAndRetries() = runTest {
+        var token = "expired_cdn_token_2"
+        val cdnServer = MockWebServer()
+        cdnServer.start()
+        try {
+            // CDN call 1 -> 200 with {"security": "private"}
+            cdnServer.enqueue(MockResponse().setResponseCode(200).setBody("""{"security": "private"}"""))
+            // API refresh call -> 200 with new token
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status": 1, "token": "fresh_cdn_jwt"}"""))
+            // CDN call 2 (retry) -> 200 with HTML
+            cdnServer.enqueue(MockResponse().setResponseCode(200).setBody("<p>Valid Message</p>"))
+
+            val api = ApiService(
+                baseUrl = server.url("/").toString(),
+                cdnUrl = cdnServer.url("/").toString(),
+                client = shortTimeoutClient(),
+                tokenProvider = { token },
+                tokenSaver = { token = it }
+            )
+
+            val html = api.fetchMailBodyHtml(mailId = 200L)
+            assertEquals("<p>Valid Message</p>", html)
+            assertEquals("fresh_cdn_jwt", token)
+            assertEquals(2, cdnServer.requestCount)
+            assertEquals(1, server.requestCount)
+        } finally {
+            cdnServer.shutdown()
+        }
+    }
+
+    @Test
+    fun testCdnSecurityPrivateWhenRefreshFailsDoesNotReturnJson() = runTest {
+        var token = "dead_token"
+        val cdnServer = MockWebServer()
+        cdnServer.start()
+        try {
+            cdnServer.enqueue(MockResponse().setResponseCode(200).setBody("""{"security": "private"}"""))
+            // Refresh call fails
+            server.enqueue(MockResponse().setResponseCode(401).setBody("""{"status": 0, "message": "unauthorized"}"""))
+
+            val api = ApiService(
+                baseUrl = server.url("/").toString(),
+                cdnUrl = cdnServer.url("/").toString(),
+                client = shortTimeoutClient(),
+                tokenProvider = { token },
+                tokenSaver = { token = it }
+            )
+
+            val html = api.fetchMailBodyHtml(mailId = 300L)
+            assertEquals("Should return empty string instead of raw JSON error", "", html)
+        } finally {
+            cdnServer.shutdown()
+        }
+    }
+
+    @Test
+    fun testFolderAndTagResponseOmittingStatusFieldIsSuccessful() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody(
+            """{"folders":[{"id":10,"name":"Work"}],"tags":[{"id":20,"name":"Urgent","color":"#FF0000"}]}"""
+        ))
+
+        val api = ApiService(
+            baseUrl = server.url("/").toString(),
+            client = shortTimeoutClient(),
+            tokenProvider = { "valid_token" }
+        )
+
+        val response = api.request(
+            RequestPayload(service = "mail", action = "folders_tags"),
+            object : TypeToken<ApiResponse<Any>>() {}
+        )
+
+        assertTrue("Response with folders and tags must be successful even when status is omitted", response.isSuccess())
+        assertNull(response.error)
+        assertEquals(1, response.folders?.size)
+        assertEquals("Work", response.folders?.first()?.name)
+        assertEquals(1, response.tags?.size)
+        assertEquals(1, server.requestCount)
     }
 
     private fun shortTimeoutClient() = ApiService.sharedClient.newBuilder()

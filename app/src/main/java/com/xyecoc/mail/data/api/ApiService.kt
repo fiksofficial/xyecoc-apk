@@ -3,19 +3,26 @@ package com.xyecoc.mail.data.api
 import android.util.Log
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
+import com.google.gson.JsonNull
 import com.google.gson.reflect.TypeToken
 import com.xyecoc.mail.data.model.ApiResponse
 import com.xyecoc.mail.data.model.RequestPayload
 import com.xyecoc.mail.util.RemoteConfigManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.TimeUnit
 
 class ApiService(
@@ -32,20 +39,23 @@ class ApiService(
         }
     }
 ) {
-    private val gson: Gson = GsonBuilder().serializeNulls().create()
+    private val gson: Gson = Gson()
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private fun getEffectiveUrl(): String {
         if (baseUrl != "https://api.xyecoc.com") {
-            return if (baseUrl.endsWith("/request") || baseUrl.endsWith("/")) {
-                if (baseUrl.endsWith("/request")) baseUrl else "${baseUrl}request"
-            } else {
-                "$baseUrl/request"
-            }
+            return normalizeRequestUrl(baseUrl)
         }
         val rcUrl = try { RemoteConfigManager.apiBaseUrl } catch (_: Throwable) { "" }
-        return if (rcUrl.isNotBlank()) rcUrl else "$baseUrl/request"
+        return if (rcUrl.isNotBlank()) normalizeRequestUrl(rcUrl) else "$baseUrl/request"
     }
+
+    private fun normalizeRequestUrl(url: String): String {
+        val normalized = url.trimEnd('/')
+        return if (normalized.endsWith("/request")) normalized else "$normalized/request"
+    }
+
+    internal fun effectiveRequestUrl(): String = getEffectiveUrl()
 
     suspend fun <T> request(
         payload: RequestPayload,
@@ -59,6 +69,7 @@ class ApiService(
         }
         var attempt = 0
         var lastError = "Network error"
+        var lastHttpStatusCode: Int? = null
 
         val effectiveToken = if (payload.token.isNotBlank()) {
             payload.token
@@ -70,11 +81,12 @@ class ApiService(
         } else {
             payload
         }
+        val retryLimit = if (effectivePayload.action in RETRYABLE_ACTIONS) maxRetries else 1
 
-        while (attempt < maxRetries) {
+        while (attempt < retryLimit) {
             attempt++
             try {
-                val jsonBody = gson.toJson(effectivePayload)
+                val jsonBody = serializeRequest(effectivePayload)
                 val request = Request.Builder()
                     .url(getEffectiveUrl())
                     .header("Cache-Control", "no-transform")
@@ -87,15 +99,37 @@ class ApiService(
                     .build()
 
                 val response = client.newCall(request).execute()
-                val responseBody = response.body?.string() ?: ""
-
-                if (response.isSuccessful && responseBody.isNotBlank()) {
-                    val parsed = gson.fromJson<ApiResponse<T>>(responseBody, typeToken.type)
+                val responseCode = response.code
+                val isHttpAuthError = responseCode == 401
+                val retryAfterSeconds = parseRetryAfterSeconds(response.header("Retry-After"))
+                val responseBody = response.use { it.body?.string().orEmpty() }
+                if (isHttpAuthError || (responseCode in 200..299 && responseBody.isNotBlank())) {
+                    val parsed = if (isHttpAuthError && responseBody.isBlank()) {
+                        ApiResponse(status = 0, message = "HTTP 401")
+                    } else try {
+                        gson.fromJson<ApiResponse<T>>(responseBody, typeToken.type)
+                    } catch (e: Exception) {
+                        if (isHttpAuthError) {
+                            ApiResponse(status = 0, message = "HTTP 401")
+                        } else {
+                            return@withContext ApiResponse(
+                                status = 0,
+                                message = "Invalid API response",
+                                error = "Invalid API response"
+                            )
+                        }
+                    } ?: return@withContext ApiResponse(
+                        status = 0,
+                        message = if (isHttpAuthError) "HTTP 401" else "Empty API response",
+                        error = if (isHttpAuthError) null else "Empty API response"
+                    )
 
                     val msg = parsed.message?.lowercase() ?: ""
-                    val isAuthError = (parsed.status == 0 && (msg.contains("authenticate") || msg.contains("expired") || msg.contains("invalid token") || msg.contains("token"))) ||
-                        (parsed.security == "private" && parsed.mails == null && parsed.data == null && parsed.folders == null) ||
-                        (parsed.status == null && responseBody.contains("\"security\":\"private\"") && !responseBody.contains("\"mails\""))
+                    val isAuthMessage = (parsed.status == 0 || parsed.status == null) &&
+                        (msg.contains("authenticate") || msg.contains("expired") || msg.contains("invalid token") || msg.contains("token"))
+                    val isSecurityPrivateAuthError = parsed.status != 1 && parsed.security == "private" && !parsed.hasPrivateAccountPayload
+
+                    val isAuthError = isHttpAuthError || isAuthMessage || isSecurityPrivateAuthError
 
                     if (isAuthError && canRetryAuth && effectivePayload.action != "refresh-token" && effectivePayload.action != "authorization") {
                         Log.w("XyecocApi", "Token expired or auth error ($msg). Refreshing token...")
@@ -114,25 +148,38 @@ class ApiService(
                         parsed
                     }
                 } else {
-                    lastError = "HTTP error: ${response.code}"
-                    break
+                    lastError = "HTTP error: $responseCode"
+                    lastHttpStatusCode = responseCode
+                    if (responseCode in 500..599 || responseCode == 429) {
+                        if (attempt < retryLimit) delay(retryDelayMs(attempt, retryAfterSeconds))
+                        continue
+                    }
+                    return@withContext ApiResponse(
+                        status = 0,
+                        message = lastError,
+                        error = lastError,
+                        httpStatusCode = responseCode
+                    )
                 }
             } catch (e: Exception) {
-                Log.e("XyecocApi", "Attempt $attempt/$maxRetries failed: ${e.message}", e)
+                if (e is CancellationException) throw e
+                Log.e("XyecocApi", "Attempt $attempt/$retryLimit failed: ${e.message}", e)
                 lastError = e.localizedMessage ?: "Network error"
+                if (attempt < retryLimit) delay(retryDelayMs(attempt, null))
             }
         }
-        ApiResponse(status = 0, message = lastError, error = lastError)
+        ApiResponse(status = 0, message = lastError, error = lastError, httpStatusCode = lastHttpStatusCode)
     }
 
     internal suspend fun tryRefreshToken(oldToken: String): String? = refreshMutex.withLock {
         withContext(Dispatchers.IO) {
             if (oldToken.isBlank()) return@withContext null
 
-            val currentToken = tokenProvider() ?: ""
-            if (currentToken.isNotBlank() && currentToken != oldToken) {
-                Log.d("XyecocApi", "Token was refreshed by another coroutine, reusing new token")
-                return@withContext currentToken
+            val currentToken = tokenProvider().orEmpty()
+            if (currentToken != oldToken) {
+                return@withContext currentToken.takeIf {
+                    it.isNotBlank() && refreshedTokensBySource.get()[oldToken] == it
+                }
             }
 
             try {
@@ -141,31 +188,169 @@ class ApiService(
                     action = "refresh-token",
                     data = mapOf("token" to oldToken)
                 )
-                val jsonBody = gson.toJson(refreshPayload)
+                val jsonBody = serializeRequest(refreshPayload)
                 val request = Request.Builder()
                     .url(getEffectiveUrl())
+                    .header("Cache-Control", "no-transform")
+                    .apply {
+                        if (oldToken.isNotBlank()) {
+                            header("Cookie", "authorization=$oldToken")
+                        }
+                    }
                     .post(jsonBody.toRequestBody(jsonMediaType))
                     .build()
-                val response = client.newCall(request).execute()
-                val body = response.body?.string() ?: ""
-                if (response.isSuccessful && body.isNotBlank()) {
+                val refreshedToken = client.newCall(request).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (!response.isSuccessful || body.isBlank()) return@use null
                     val resp = gson.fromJson<ApiResponse<Any>>(body, object : TypeToken<ApiResponse<Any>>() {}.type)
                     val newToken = resp.extractToken()
-                    if (resp.isSuccess() && !newToken.isNullOrBlank()) {
-                        tokenSaver(newToken)
-                        return@withContext newToken
+                    if (resp.isSuccess()) newToken?.takeIf { it.isNotBlank() } else null
+                }
+                if (!refreshedToken.isNullOrBlank()) {
+                    if (tokenProvider() == oldToken) {
+                        synchronized(refreshStateLock) {
+                            if (tokenProvider() == oldToken) {
+                                tokenSaver(refreshedToken)
+                                rememberRefresh(oldToken, refreshedToken)
+                                return@withContext refreshedToken
+                            }
+                        }
+                    }
+                    return@withContext tokenProvider()?.takeIf {
+                        it == refreshedTokensBySource.get()[oldToken]
                     }
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 Log.e("XyecocApi", "Token refresh request failed", e)
             }
             null
         }
     }
 
+    suspend fun fetchMailBodyHtml(
+        mailId: Long,
+        explicitToken: String? = null,
+        canRetryAuth: Boolean = true
+    ): String = withContext(Dispatchers.IO) {
+        val currentToken = if (!explicitToken.isNullOrBlank()) {
+            explicitToken
+        } else {
+            tokenProvider().orEmpty()
+        }
+
+        try {
+            val url = cdnUrl.trimEnd('/').toHttpUrl().newBuilder()
+                .addPathSegment("mail")
+                .addPathSegment(currentToken)
+                .addPathSegment(mailId.toString())
+                .build()
+
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", "XyecocMail/1.0.3 (Android)")
+                .apply {
+                    if (currentToken.isNotBlank()) {
+                        header("Cookie", "authorization=$currentToken")
+                    }
+                }
+                .build()
+
+            val (code, body) = client.newCall(request).execute().use { response ->
+                response.code to response.body?.string().orEmpty()
+            }
+
+            val isCdnAuthError = code == 401 || (code in 200..299 && isSecurityPrivateResponse(body))
+
+            if (isCdnAuthError && canRetryAuth && currentToken.isNotBlank()) {
+                Log.w("XyecocApi", "CDN auth error (HTTP $code). Refreshing token for mailId=$mailId...")
+                val newToken = tryRefreshToken(currentToken)
+                if (!newToken.isNullOrBlank()) {
+                    Log.d("XyecocApi", "Token refreshed for CDN. Retrying fetchMailBodyHtml...")
+                    return@withContext fetchMailBodyHtml(mailId, explicitToken = newToken, canRetryAuth = false)
+                }
+            }
+
+            if (code in 200..299 && body.isNotBlank() && body.trim() != "404" && !isSecurityPrivateResponse(body)) {
+                return@withContext com.xyecoc.mail.util.CloudflareUtils.cleanHtml(body)
+            }
+
+            if (currentToken.isNotBlank()) return@withContext ""
+
+            // Fallback: legacy endpoint согласно разделу 2.3 API Reference
+            val fallbackUrl = cdnUrl.trimEnd('/') + "/mail/legacy/$mailId"
+            val fallbackRequest = Request.Builder()
+                .url(fallbackUrl)
+                .header("User-Agent", "XyecocMail/1.0.3 (Android)")
+                .build()
+            val fallbackBody = client.newCall(fallbackRequest).execute().use { response ->
+                if (response.isSuccessful) response.body?.string().orEmpty() else ""
+            }
+            if (fallbackBody.isNotBlank() && fallbackBody.trim() != "404" && !isSecurityPrivateResponse(fallbackBody)) {
+                com.xyecoc.mail.util.CloudflareUtils.cleanHtml(fallbackBody)
+            } else {
+                ""
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.e("XyecocApi", "fetchMailBodyHtml failed for mailId=$mailId: ${e.message}", e)
+            ""
+        }
+    }
+
+    private fun isSecurityPrivateResponse(body: String): Boolean {
+        val trimmed = body.trim()
+        if (trimmed.startsWith("{") && trimmed.contains("\"security\"") && trimmed.contains("\"private\"")) {
+            return try {
+                val parsed = gson.fromJson<ApiResponse<Any>>(trimmed, object : TypeToken<ApiResponse<Any>>() {}.type)
+                parsed != null && parsed.security == "private" && !parsed.hasPrivateAccountPayload
+            } catch (_: Exception) {
+                false
+            }
+        }
+        return false
+    }
+
     companion object {
+        private val nullSerializingGson = GsonBuilder().serializeNulls().create()
+
+        internal fun serializeRequest(payload: RequestPayload): String {
+            val json = Gson().toJsonTree(payload).asJsonObject
+            if (payload.data == null) {
+                json.add("data", JsonNull.INSTANCE)
+            }
+            if (payload.service == "mail" && payload.action == "message-new" && payload.draft != true && payload.draftId == null) {
+                json.add("draft_id", JsonNull.INSTANCE)
+            }
+            return nullSerializingGson.toJson(json)
+        }
+
+        internal fun parseRetryAfterSeconds(value: String?): Long? {
+            if (value.isNullOrBlank()) return null
+            value.trim().toLongOrNull()?.let { return it.coerceAtLeast(0L) }
+            return runCatching { ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().epochSecond }
+                .getOrNull()
+        }
+
+        internal fun retryDelayMs(attempt: Int, retryAfterSeconds: Long?): Long =
+            (retryAfterSeconds?.times(1000L) ?: (500L shl (attempt - 1).coerceIn(0, 5)))
+                .coerceIn(0L, 30_000L)
+
+        private val RETRYABLE_ACTIONS = setOf(
+            "default", "view", "profile", "security", "questions", "folders_tags",
+            "filters", "addresses", "check-mailbox"
+        )
         val sharedConnectionPool = ConnectionPool(5, 5L, TimeUnit.MINUTES)
         private val refreshMutex = Mutex()
+        private val refreshStateLock = Any()
+        private val refreshedTokensBySource = AtomicReference<Map<String, String>>(emptyMap())
+
+        private fun rememberRefresh(source: String, result: String) {
+            while (true) {
+                val previous = refreshedTokensBySource.get()
+                if (refreshedTokensBySource.compareAndSet(previous, previous + (source to result))) return
+            }
+        }
 
         val sharedClient: OkHttpClient by lazy {
             buildDefaultClient()

@@ -35,11 +35,13 @@ data class MailItem(
     val hasAttachments: Boolean = false
 ) {
     fun getDisplayName(): String {
-        return fromName.ifBlank { sender.ifBlank { fromEmail.ifBlank { "Неизвестный" } } }
+        val raw = fromName.ifBlank { sender.ifBlank { fromEmail.ifBlank { "Неизвестный" } } }
+        return com.xyecoc.mail.util.CloudflareUtils.cleanText(raw)
     }
 
     fun getDisplaySubject(): String {
-        return subject.ifBlank { snippet.ifBlank { "Без темы" } }
+        val raw = subject.ifBlank { snippet.ifBlank { "Без темы" } }
+        return com.xyecoc.mail.util.CloudflareUtils.cleanText(raw)
     }
 }
 
@@ -65,11 +67,13 @@ data class MailPreview(
     val hasAttachments: Boolean = false
 ) {
     fun getDisplayName(): String {
-        return fromName.ifBlank { sender.ifBlank { fromEmail.ifBlank { "Неизвестный" } } }
+        val raw = fromName.ifBlank { sender.ifBlank { fromEmail.ifBlank { "Неизвестный" } } }
+        return com.xyecoc.mail.util.CloudflareUtils.cleanText(raw)
     }
 
     fun getDisplaySubject(): String {
-        return subject.ifBlank { snippet.ifBlank { "Без темы" } }
+        val raw = subject.ifBlank { snippet.ifBlank { "Без темы" } }
+        return com.xyecoc.mail.util.CloudflareUtils.cleanText(raw)
     }
 }
 
@@ -96,16 +100,18 @@ data class MailDetails(
     val attachments: List<Attachment?> = emptyList()
 ) {
     fun getDisplayName(): String {
-        return fromName?.takeIf { it.isNotBlank() }
+        val raw = fromName?.takeIf { it.isNotBlank() }
             ?: sender?.takeIf { it.isNotBlank() }
             ?: fromEmail?.takeIf { it.isNotBlank() }
             ?: "Неизвестный"
+        return com.xyecoc.mail.util.CloudflareUtils.cleanText(raw)
     }
 
     fun getDisplaySubject(): String {
-        return subject?.takeIf { it.isNotBlank() }
+        val raw = subject?.takeIf { it.isNotBlank() }
             ?: snippet?.takeIf { it.isNotBlank() }
             ?: "Без темы"
+        return com.xyecoc.mail.util.CloudflareUtils.cleanText(raw)
     }
 
     fun getValidAttachments(): List<Attachment> {
@@ -192,6 +198,7 @@ data class ApiResponse<T>(
     val service: String? = null,
     val action: String? = null,
     val error: String? = null,
+    val httpStatusCode: Int? = null,
     val total: JsonElement? = null,
     val mails: List<MailItem>? = null,
     val folders: List<Folder>? = null,
@@ -208,7 +215,7 @@ data class ApiResponse<T>(
     val signature: String? = null,
     @SerializedName("signature_reply") val signatureReply: Boolean? = null,
     @SerializedName("signature_new") val signatureNew: Boolean? = null,
-    @SerializedName("two_factor") val twoFactor: String? = null,
+    @SerializedName("two_factor") val twoFactor: JsonElement? = null,
     @SerializedName("reserve_email") val reserveEmail: String? = null,
     @SerializedName("deleted_at") val deletedAt: String? = null,
     @SerializedName("storage_used") val storageUsed: Double? = null,
@@ -218,11 +225,29 @@ data class ApiResponse<T>(
     val secret: String? = null,
     val security: String? = null
 ) {
+    val hasPrivateAccountPayload: Boolean
+        get() = security == "private" &&
+            (id != null || !email.isNullOrBlank() || firstName != null || signature != null || twoFactor != null || reserveEmail != null)
+
     fun isSuccess(): Boolean {
         if (error != null) return false
         if (status == 0) return false
         if (status == 1) return true
-        return mails != null || folders != null || tags != null || filters != null || addresses != null || questions != null || data != null || !token.isNullOrBlank()
+        return mails != null || folders != null || tags != null || filters != null || addresses != null || questions != null ||
+            data != null || !token.isNullOrBlank() || hasPrivateAccountPayload
+    }
+
+    fun isTwoFactorEnabled(): Boolean = try {
+        when {
+            twoFactor == null || twoFactor.isJsonNull -> false
+            twoFactor.isJsonPrimitive && twoFactor.asJsonPrimitive.isBoolean -> twoFactor.asBoolean
+            twoFactor.isJsonPrimitive && twoFactor.asJsonPrimitive.isNumber -> twoFactor.asInt != 0
+            twoFactor.isJsonPrimitive -> twoFactor.asString.isNotBlank() &&
+                !twoFactor.asString.equals("false", ignoreCase = true) && twoFactor.asString != "0"
+            else -> false
+        }
+    } catch (_: Exception) {
+        false
     }
 
     fun extractToken(): String? {
@@ -244,7 +269,8 @@ data class ApiResponse<T>(
     fun getMailDetails(): MailDetails? {
         if (data == null) return null
         return try {
-            Gson().fromJson(data, MailDetails::class.java)
+            val parsed = Gson().fromJson(data, MailDetails::class.java)
+            parsed?.let { com.xyecoc.mail.util.CloudflareUtils.cleanMailDetails(it) }
         } catch (e: Exception) {
             null
         }
@@ -269,6 +295,12 @@ data class RequestPayload(
     val draft: Boolean? = null,
     @com.google.gson.annotations.SerializedName("draft_id") val draftId: Long? = null,
     @SerializedName("page_id") val pageId: String? = null
+)
+
+data class ForgotPasswordData(
+    val email: String,
+    @SerializedName("reserve_email") val reserveEmail: Boolean,
+    @SerializedName("forgot_support") val forgotSupport: Boolean
 )
 
 data class TwoFactorQrData(

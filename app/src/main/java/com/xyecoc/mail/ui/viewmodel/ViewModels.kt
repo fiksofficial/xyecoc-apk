@@ -3,12 +3,18 @@ package com.xyecoc.mail.ui.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.xyecoc.mail.XyecocApp
+import com.xyecoc.mail.data.local.AppDatabase
 import com.xyecoc.mail.data.model.*
 import com.xyecoc.mail.data.repository.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 
 class AuthViewModel(
     private val authRepo: AuthRepository = AuthRepository()
@@ -56,19 +62,24 @@ class AuthViewModel(
     fun verify2fa(email: String, pass: String, code: String) {
         viewModelScope.launch {
             _uiState.value = AuthUiState.Loading
-            val resp = authRepo.verify2fa(email, pass, "", code)
+            val resp = authRepo.verify2fa(email, pass, code)
             if (resp.isSuccess()) {
-                _uiState.value = AuthUiState.Success
+                val loginResponse = authRepo.login(email, pass)
+                _uiState.value = if (loginResponse.isSuccess() && !loginResponse.extractToken().isNullOrBlank()) {
+                    AuthUiState.Success
+                } else {
+                    AuthUiState.Error(loginResponse.message ?: "Не удалось завершить вход")
+                }
             } else {
                 _uiState.value = AuthUiState.Error(resp.message ?: "Неверный код 2FA")
             }
         }
     }
 
-    fun forgotPassword(email: String, reserveEmail: String?, msg: String?) {
+    fun forgotPassword(email: String, useReserveEmail: Boolean, contactSupport: Boolean) {
         viewModelScope.launch {
             _uiState.value = AuthUiState.Loading
-            val resp = authRepo.forgotPassword(email, reserveEmail, msg)
+            val resp = authRepo.forgotPassword(email, useReserveEmail, contactSupport)
             if (resp.isSuccess()) {
                 _uiState.value = AuthUiState.MessageSent
             } else {
@@ -121,8 +132,10 @@ class InboxViewModel(
 
     init {
         refresh()
-        val token = XyecocApp.instance.securePrefs.getToken()
-        mailRepo.socketManager.ensureConnected(token)
+        val token = try { XyecocApp.instance.securePrefs.getToken() } catch (_: Throwable) { null }
+        if (!token.isNullOrBlank()) {
+            mailRepo.socketManager.ensureConnected(token)
+        }
         
         // Слушаем живые обновления из WebSocket
         viewModelScope.launch {
@@ -155,23 +168,33 @@ class InboxViewModel(
         }
     }
 
+    private var refreshJob: kotlinx.coroutines.Job? = null
+
     fun selectFolder(folder: String) {
+        if (_currentFolder.value == folder) return
+        refreshJob?.cancel()
         _currentFolder.value = folder
         refresh()
     }
 
     fun onSearchQueryChanged(query: String) {
         _searchQuery.value = query
-        viewModelScope.launch {
-            mailRepo.fetchMails(folder = _currentFolder.value, searchText = query.ifBlank { null })
-        }
+        refresh()
     }
 
     fun refresh() {
-        viewModelScope.launch {
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
             _isRefreshing.value = true
-            mailRepo.fetchMails(folder = _currentFolder.value, searchText = _searchQuery.value.ifBlank { null })
-            _isRefreshing.value = false
+            try {
+                mailRepo.fetchMails(folder = _currentFolder.value, searchText = _searchQuery.value.ifBlank { null })
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                // Expected cancellation on rapid folder switch or search input
+            } finally {
+                if (refreshJob === coroutineContext[kotlinx.coroutines.Job]) {
+                    _isRefreshing.value = false
+                }
+            }
         }
     }
 
@@ -202,7 +225,9 @@ class InboxViewModel(
 }
 
 class ReaderViewModel(
-    private val mailRepo: MailRepository = MailRepository()
+    private val mailRepo: MailRepository = MailRepository(),
+    private val db: AppDatabase? = try { XyecocApp.instance.database } catch (_: Throwable) { null },
+    private val ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO
 ) : ViewModel() {
 
     private val _mailDetails = MutableStateFlow<MailDetails?>(null)
@@ -213,6 +238,8 @@ class ReaderViewModel(
 
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
+    private val _loadError = MutableStateFlow<String?>(null)
+    val loadError: StateFlow<String?> = _loadError.asStateFlow()
 
     private val _folders = MutableStateFlow<List<com.xyecoc.mail.data.model.Folder>>(emptyList())
     val folders: StateFlow<List<com.xyecoc.mail.data.model.Folder>> = _folders.asStateFlow()
@@ -222,38 +249,89 @@ class ReaderViewModel(
 
     init {
         viewModelScope.launch {
-            com.xyecoc.mail.XyecocApp.instance.database.folderDao().getAllFolders().collect { _folders.value = it }
+            (db?.folderDao()?.getAllFolders() ?: mailRepo.getLocalFolders()).collect { _folders.value = it }
         }
         viewModelScope.launch {
-            com.xyecoc.mail.XyecocApp.instance.database.tagDao().getAllTags().collect { _tags.value = it }
+            (db?.tagDao()?.getAllTags() ?: mailRepo.getLocalTags()).collect { _tags.value = it }
         }
     }
 
     fun loadMail(mailId: Long) {
         viewModelScope.launch {
             _isLoading.value = true
-            val resp = mailRepo.fetchMailDetails(mailId)
-            val details = resp.getMailDetails()
-            if (details != null) {
-                _mailDetails.value = details
-                val html = mailRepo.fetchMailBodyHtml(mailId)
-                _htmlContent.value = if (html.isNotBlank()) {
-                    html
-                } else if (!details.message.isNullOrBlank()) {
-                    details.message
-                } else {
-                    "<p style=\"font-family:sans-serif;font-size:16px;color:#333;line-height:1.5;\">${details.snippet ?: ""}</p>"
-                }
-                XyecocApp.instance.database.mailDao().updateReadStatus(mailId, true)
+            _loadError.value = null
+
+            // 1. Instant Room DB cache-first display
+            val cachedMail = withContext(ioDispatcher) {
+                db?.mailDao()?.getMailById(mailId) ?: mailRepo.getLocalMailById(mailId)
             }
-            _isLoading.value = false
+            if (cachedMail != null) {
+                _mailDetails.value = MailDetails(
+                    id = cachedMail.id,
+                    subject = cachedMail.subject,
+                    snippet = cachedMail.snippet,
+                    sender = cachedMail.sender,
+                    fromName = cachedMail.fromName,
+                    fromEmail = cachedMail.fromEmail,
+                    to = cachedMail.to,
+                    message = cachedMail.message,
+                    createdAt = cachedMail.createdAt,
+                    read = cachedMail.read,
+                    attachments = emptyList()
+                )
+                if (!cachedMail.message.isNullOrBlank()) {
+                    _htmlContent.value = cachedMail.message
+                } else if (cachedMail.snippet.isNotBlank()) {
+                    _htmlContent.value = "<p style=\"font-family:sans-serif;font-size:16px;color:#333;line-height:1.5;\">${cachedMail.snippet}</p>"
+                }
+                withContext(ioDispatcher) {
+                    db?.mailDao()?.updateReadStatus(mailId, true) ?: mailRepo.markMailAsRead(mailId)
+                }
+            } else {
+                _mailDetails.value = null
+                _htmlContent.value = ""
+            }
+
+            // 2. Fetch fresh details and HTML from network
+            try {
+                val resp = mailRepo.fetchMailDetails(mailId)
+                val details = resp.getMailDetails()
+                if (details != null) {
+                    _mailDetails.value = details
+                    val html = mailRepo.fetchMailBodyHtml(mailId)
+                    _htmlContent.value = if (html.isNotBlank()) {
+                        html
+                    } else if (!details.message.isNullOrBlank()) {
+                        details.message
+                    } else {
+                        "<p style=\"font-family:sans-serif;font-size:16px;color:#333;line-height:1.5;\">${details.snippet ?: ""}</p>"
+                    }
+                    withContext(ioDispatcher) {
+                        db?.mailDao()?.updateReadStatus(mailId, true) ?: mailRepo.markMailAsRead(mailId)
+                    }
+                } else {
+                    if (_mailDetails.value == null) {
+                        _loadError.value = resp.message ?: resp.error ?: "Не удалось загрузить письмо"
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (_mailDetails.value == null) {
+                    _loadError.value = e.localizedMessage ?: "Ошибка загрузки письма"
+                }
+            } finally {
+                _isLoading.value = false
+            }
         }
     }
 
     fun deleteCurrentMail(onDeleted: () -> Unit) {
         val id = _mailDetails.value?.id ?: return
         viewModelScope.launch {
-            val mailItem = com.xyecoc.mail.XyecocApp.instance.database.mailDao().getMailById(id)
+            val mailItem = withContext(ioDispatcher) {
+                db?.mailDao()?.getMailById(id) ?: mailRepo.getLocalMailById(id)
+            }
             mailRepo.performMailAction(id, "delete", folder = mailItem?.folder)
             onDeleted()
         }
@@ -325,9 +403,11 @@ class ComposeViewModel(
         body: String,
         attachments: List<Attachment> = emptyList(),
         isDraft: Boolean = false,
+        replyToMailId: Long? = null,
         onSuccess: () -> Unit,
         onError: (String) -> Unit
     ) {
+        if (_isSending.value) return
         val users = recipients.split(",").map { it.trim() }.filter { it.isNotBlank() }
         if (users.isEmpty()) {
             onError("Укажите получателя")
@@ -339,14 +419,28 @@ class ComposeViewModel(
             body
         }
 
+        _isSending.value = true
         viewModelScope.launch {
-            _isSending.value = true
-            val resp = mailRepo.sendMail(users, subject, fullBody, attachments, isDraft)
-            _isSending.value = false
-            if (resp.isSuccess()) {
-                onSuccess()
-            } else {
-                onError(resp.message ?: "Ошибка при отправке письма")
+            try {
+                val resp = mailRepo.sendMail(
+                    recipients = users,
+                    subject = subject,
+                    messageHtml = fullBody,
+                    attachments = attachments,
+                    isDraft = isDraft,
+                    replyToMailId = replyToMailId
+                )
+                if (resp.isSuccess()) {
+                    onSuccess()
+                } else {
+                    onError(resp.message ?: "Ошибка при отправке письма")
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onError(e.localizedMessage ?: "Ошибка при отправке письма")
+            } finally {
+                _isSending.value = false
             }
         }
     }
@@ -365,6 +459,9 @@ class SettingsViewModel(
 
     private val _securityInfo = MutableStateFlow(SecurityInfo())
     val securityInfo: StateFlow<SecurityInfo> = _securityInfo.asStateFlow()
+    private val _isLoading = MutableStateFlow(false)
+    val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
+    private val settingsLoadMutex = kotlinx.coroutines.sync.Mutex()
 
     val aliases: StateFlow<List<AliasAddress>> = settingsRepo.getLocalAliases()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -398,25 +495,72 @@ class SettingsViewModel(
 
     fun loadAll() {
         viewModelScope.launch {
-            val prof = settingsRepo.getProfile()
-            if (!prof.email.isNullOrBlank() || prof.firstName != null) {
-                val fn = prof.firstName?.takeIf { it != "null" } ?: ""
-                val ln = prof.lastName?.takeIf { it != "null" } ?: ""
-                _profileName.value = "$fn $ln".trim()
-                _signature.value = prof.signature ?: ""
+            settingsLoadMutex.withLock {
+                _isLoading.value = true
+                try {
+                    val results = kotlinx.coroutines.coroutineScope {
+                        val profile = async { fetchSettingsSection { settingsRepo.getProfile() } }
+                        val security = async { fetchSettingsSection { settingsRepo.getSecurityInfo() } }
+                        val foldersTags = async { fetchSettingsSection { settingsRepo.fetchFoldersAndTags() } }
+                        val filters = async { fetchSettingsSection { settingsRepo.fetchFilters() } }
+                        val addresses = async { fetchSettingsSection { settingsRepo.fetchAddresses() } }
+                        listOf(profile.await(), security.await(), foldersTags.await(), filters.await(), addresses.await())
+                    }
+                    val profile = results[0] as? ApiResponse<*>
+                    if (profile?.isSuccess() == true && (!profile.email.isNullOrBlank() || profile.firstName != null)) {
+                        val first = profile.firstName?.takeIf { it != "null" }.orEmpty()
+                        val last = profile.lastName?.takeIf { it != "null" }.orEmpty()
+                        _profileName.value = "$first $last".trim()
+                        _signature.value = profile.signature.orEmpty()
+                    }
+                    val security = results[1] as? ApiResponse<*>
+                    if (security?.isSuccess() == true) {
+                        _securityInfo.value = SecurityInfo(
+                            twoFactor = security.isTwoFactorEnabled(),
+                            reserveEmail = security.reserveEmail,
+                            deletedAt = security.deletedAt
+                        )
+                    }
+                    if (results.none { (it as? ApiResponse<*>)?.isSuccess() == true }) {
+                        _statusMessage.value = "Не удалось загрузить настройки. Проверьте соединение и повторите попытку."
+                    }
+                } finally {
+                    _isLoading.value = false
+                }
             }
-            val sec = settingsRepo.getSecurityInfo()
-            if (sec.isSuccess()) {
-                _securityInfo.value = SecurityInfo(
-                    twoFactor = sec.twoFactor != null,
-                    reserveEmail = sec.reserveEmail,
-                    deletedAt = sec.deletedAt
-                )
-            }
-            settingsRepo.fetchFoldersAndTags()
-            settingsRepo.fetchFilters()
-            settingsRepo.fetchAddresses()
         }
+    }
+
+    fun refreshSecurity() {
+        viewModelScope.launch {
+            _isLoading.value = true
+            try {
+                val response = settingsRepo.getSecurityInfo()
+                if (response.isSuccess()) {
+                    _securityInfo.value = SecurityInfo(
+                        twoFactor = response.isTwoFactorEnabled(),
+                        reserveEmail = response.reserveEmail,
+                        deletedAt = response.deletedAt
+                    )
+                } else {
+                    _statusMessage.value = response.message ?: "Не удалось обновить данные безопасности"
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _statusMessage.value = e.localizedMessage ?: "Не удалось обновить данные безопасности"
+            } finally {
+                _isLoading.value = false
+            }
+        }
+    }
+
+    private suspend fun fetchSettingsSection(request: suspend () -> ApiResponse<*>): ApiResponse<*>? = try {
+        request()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
 
     fun saveProfile(firstName: String, lastName: String, signature: String) {
@@ -435,6 +579,7 @@ class SettingsViewModel(
         viewModelScope.launch {
             val resp = settingsRepo.updatePassword(oldPass, newPass, code2fa)
             _statusMessage.value = if (resp.isSuccess()) "Пароль успешно изменён" else resp.message ?: "Ошибка смены пароля"
+            if (resp.isSuccess()) refreshSecurity()
         }
     }
 

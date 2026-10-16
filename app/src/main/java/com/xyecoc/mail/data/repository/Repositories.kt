@@ -1,5 +1,6 @@
 package com.xyecoc.mail.data.repository
 
+import androidx.room.withTransaction
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.xyecoc.mail.XyecocApp
@@ -18,12 +19,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 
 class AuthRepository(
     private val api: ApiService = ApiService(),
-    private val prefs: SecurePrefs = try { XyecocApp.instance.securePrefs } catch (_: Exception) { null as Any as SecurePrefs },
-    private val db: AppDatabase = try { XyecocApp.instance.database } catch (_: Exception) { null as Any as AppDatabase }
+    private val prefs: SecurePrefs? = try { XyecocApp.instance.securePrefs } catch (_: Throwable) { null },
+    private val db: AppDatabase? = try { XyecocApp.instance.database } catch (_: Throwable) { null }
 ) {
     suspend fun login(email: String, password: String): ApiResponse<Any> = withContext(Dispatchers.IO) {
         val payload = RequestPayload(
@@ -35,13 +37,13 @@ class AuthRepository(
         val token = response.extractToken()
         if (response.isSuccess() && !token.isNullOrBlank()) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                db.clearAllTables()
+                db?.clearAllTables()
             }
-            prefs.saveToken(token)
-            prefs.saveEmail(email)
+            prefs?.saveToken(token)
+            prefs?.saveEmail(email)
             SocketManager.shared.connect(token)
-            db.accountDao().insertAccount(UserAccount(email = email, token = token))
-            com.xyecoc.mail.util.FirebaseUserHelper.bindUser(XyecocApp.instance, email)
+            db?.accountDao()?.insertAccount(UserAccount(email = email, token = token))
+            try { com.xyecoc.mail.util.FirebaseUserHelper.bindUser(XyecocApp.instance, email) } catch (_: Throwable) {}
         }
         response
     }
@@ -72,14 +74,14 @@ class AuthRepository(
         api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
     }
 
-    suspend fun verify2fa(email: String, password: String, secret: String, code: String): ApiResponse<Any> = withContext(Dispatchers.IO) {
+    suspend fun verify2fa(email: String, password: String, code: String): ApiResponse<Any> = withContext(Dispatchers.IO) {
         val payload = RequestPayload(
             service = "account",
             action = "2fa-check",
             data = mapOf(
                 "email" to email,
                 "password" to password,
-                "secret" to secret,
+                "secret" to "n/a",
                 "code" to code,
                 "remove_auth" to false
             )
@@ -88,25 +90,25 @@ class AuthRepository(
         val token = response.extractToken()
         if (response.isSuccess() && !token.isNullOrBlank()) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                db.clearAllTables()
+                db?.clearAllTables()
             }
-            prefs.saveToken(token)
-            prefs.saveEmail(email)
+            prefs?.saveToken(token)
+            prefs?.saveEmail(email)
             SocketManager.shared.connect(token)
-            db.accountDao().insertAccount(UserAccount(email = email, token = token))
-            com.xyecoc.mail.util.FirebaseUserHelper.bindUser(XyecocApp.instance, email)
+            db?.accountDao()?.insertAccount(UserAccount(email = email, token = token))
+            try { com.xyecoc.mail.util.FirebaseUserHelper.bindUser(XyecocApp.instance, email) } catch (_: Throwable) {}
         }
         response
     }
 
-    suspend fun forgotPassword(email: String, reserveEmail: String?, supportMessage: String?): ApiResponse<Any> = withContext(Dispatchers.IO) {
+    suspend fun forgotPassword(email: String, useReserveEmail: Boolean, contactSupport: Boolean): ApiResponse<Any> = withContext(Dispatchers.IO) {
         val payload = RequestPayload(
             service = "account",
             action = "forgot-password",
-            data = mapOf(
-                "email" to email,
-                "reserve_email" to (reserveEmail ?: ""),
-                "forgot_support" to (supportMessage ?: "")
+            data = ForgotPasswordData(
+                email = email,
+                reserveEmail = useReserveEmail,
+                forgotSupport = contactSupport
             )
         )
         api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
@@ -121,7 +123,7 @@ class AuthRepository(
         val resp = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
         val newToken = resp.extractToken()
         if (resp.isSuccess() && !newToken.isNullOrBlank()) {
-            prefs.saveToken(newToken)
+            prefs?.saveToken(newToken)
             SocketManager.shared.updateToken(newToken)
         }
         resp
@@ -129,13 +131,13 @@ class AuthRepository(
 
     fun logout() {
         SocketManager.shared.disconnect()
-        val oldEmail = prefs.getEmail()
-        com.xyecoc.mail.util.FirebaseUserHelper.unbindUser(XyecocApp.instance, oldEmail)
-        com.xyecoc.mail.service.MailForegroundService.stop(XyecocApp.instance)
-        com.xyecoc.mail.util.MailAlarmScheduler.cancelAlarm(XyecocApp.instance)
-        prefs.clear()
+        val oldEmail = prefs?.getEmail()
+        try { com.xyecoc.mail.util.FirebaseUserHelper.unbindUser(XyecocApp.instance, oldEmail) } catch (_: Throwable) {}
+        try { com.xyecoc.mail.service.MailForegroundService.stop(XyecocApp.instance) } catch (_: Throwable) {}
+        try { com.xyecoc.mail.util.MailAlarmScheduler.cancelAlarm(XyecocApp.instance) } catch (_: Throwable) {}
+        prefs?.clear()
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
-            db.clearAllTables()
+            db?.clearAllTables()
         }
     }
 }
@@ -143,10 +145,10 @@ class AuthRepository(
 class MailRepository(
     private val api: ApiService = ApiService(),
     val socketManager: SocketManager = SocketManager.shared,
-    private val prefs: SecurePrefs = try { XyecocApp.instance.securePrefs } catch (_: Exception) { null as Any as SecurePrefs },
-    private val db: AppDatabase = try { XyecocApp.instance.database } catch (_: Exception) { null as Any as AppDatabase },
-    private val dispatcher: OfflineActionDispatcher? = try { XyecocApp.instance.offlineActionDispatcher } catch (_: Exception) { null },
-    private val outboxManager: OutboxAttachmentManager? = try { OutboxAttachmentManager(XyecocApp.instance) } catch (_: Exception) { null }
+    private val prefs: SecurePrefs? = try { XyecocApp.instance.securePrefs } catch (_: Throwable) { null },
+    private val db: AppDatabase? = try { XyecocApp.instance.database } catch (_: Throwable) { null },
+    private val dispatcher: OfflineActionDispatcher? = try { XyecocApp.instance.offlineActionDispatcher } catch (_: Throwable) { null },
+    private val outboxManager: OutboxAttachmentManager? = try { OutboxAttachmentManager(XyecocApp.instance) } catch (_: Throwable) { null }
 ) {
     private val gson = Gson()
 
@@ -155,22 +157,23 @@ class MailRepository(
     suspend fun applySocketUpdate(update: ApiResponse<Any>) = withContext(Dispatchers.IO) {
         if (!update.isSuccess() && update.mails == null && update.folders == null && update.tags == null) return@withContext
         update.mails?.let { mails ->
-            db.mailDao().insertMails(mails.map { it.copy(folder = "inbox") })
+            val cleaned = mails.map { com.xyecoc.mail.util.CloudflareUtils.cleanMailItem(it, defaultFolder = "inbox") }
+            db?.mailDao()?.insertMails(cleaned)
         }
-        update.folders?.let { db.folderDao().insertFolders(it) }
-        update.tags?.let { db.tagDao().insertTags(it) }
+        update.folders?.let { db?.folderDao()?.insertFolders(it) }
+        update.tags?.let { db?.tagDao()?.insertTags(it) }
     }
 
     fun getLocalMails(folder: String): Flow<List<MailItem>> =
-        db.mailDao().getMailsByFolder(folder)
+        db?.mailDao()?.getMailsByFolder(folder) ?: kotlinx.coroutines.flow.emptyFlow()
 
     /** Lightweight projection for list views — excludes the heavy message column. */
     fun getLocalMailPreviews(folder: String): Flow<List<MailPreview>> =
-        db.mailDao().getMailPreviewsByFolder(folder)
+        db?.mailDao()?.getMailPreviewsByFolder(folder) ?: kotlinx.coroutines.flow.emptyFlow()
 
     /** Paginated access for large mailboxes. */
     fun getLocalMailsPaged(folder: String, limit: Int, offset: Int): Flow<List<MailItem>> =
-        db.mailDao().getMailsByFolderPaged(folder, limit, offset)
+        db?.mailDao()?.getMailsByFolderPaged(folder, limit, offset) ?: kotlinx.coroutines.flow.emptyFlow()
 
     /**
      * Delete cached mails older than [days] days (default 30).
@@ -181,17 +184,25 @@ class MailRepository(
         val cutoffTimestamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
             .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
             .format(java.util.Date(cutoffMs))
-        db.mailDao().pruneOlderThan(cutoffTimestamp)
+        db?.mailDao()?.pruneOlderThan(cutoffTimestamp) ?: 0
     }
 
     fun getLocalFolders(): Flow<List<Folder>> =
-        db.folderDao().getAllFolders()
+        db?.folderDao()?.getAllFolders() ?: kotlinx.coroutines.flow.emptyFlow()
 
     fun getLocalTags(): Flow<List<Tag>> =
-        db.tagDao().getAllTags()
+        db?.tagDao()?.getAllTags() ?: kotlinx.coroutines.flow.emptyFlow()
+
+    suspend fun getLocalMailById(mailId: Long): MailItem? = withContext(Dispatchers.IO) {
+        db?.mailDao()?.getMailById(mailId)
+    }
+
+    suspend fun markMailAsRead(mailId: Long) = withContext(Dispatchers.IO) {
+        db?.mailDao()?.updateReadStatus(mailId, true)
+    }
 
     suspend fun fetchMails(folder: String = "inbox", searchText: String? = null, page: Int = 1, lastMailId: Long = 0): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(
             service = "mail",
             action = "default",
@@ -203,35 +214,55 @@ class MailRepository(
         )
         val response = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
         if (response.isSuccess() || (response.error == null && response.mails != null)) {
-            response.mails?.let { mails ->
-                db.mailDao().insertMails(mails.map { it.copy(folder = folder) })
-                
-                if (searchText.isNullOrBlank()) {
-                    if (mails.isEmpty()) {
-                        if (page == 1 && lastMailId == 0L) {
-                            db.mailDao().clearFolder(folder)
-                        }
-                    } else {
-                        val fetchedIds = mails.map { it.id }
-                        val pageSize = try { com.xyecoc.mail.util.RemoteConfigManager.inboxPageSize } catch (_: Exception) { 20 }
-                        val minId = if (page == 1 && mails.size < pageSize) 0L else (fetchedIds.minOrNull() ?: 0L)
-                        if (page == 1 && lastMailId == 0L) {
-                            db.mailDao().deleteMailsNotInList(folder, minId, fetchedIds)
-                        } else {
-                            val maxId = fetchedIds.maxOrNull() ?: Long.MAX_VALUE
-                            db.mailDao().deleteMailsNotInListRange(folder, minId, maxId, fetchedIds)
+            val cleanedMails = response.mails?.map {
+                com.xyecoc.mail.util.CloudflareUtils.cleanMailItem(it, defaultFolder = folder)
+            }
+
+            val runDaoOps: suspend () -> Unit = {
+                if (cleanedMails != null) {
+                    val mailDao = db?.mailDao()
+                    if (mailDao != null) {
+                        mailDao.insertMails(cleanedMails)
+
+                        if (searchText.isNullOrBlank()) {
+                            if (cleanedMails.isEmpty()) {
+                                if (page == 1 && lastMailId == 0L) {
+                                    mailDao.clearFolder(folder)
+                                }
+                            } else {
+                                val fetchedIds = cleanedMails.map { it.id }
+                                val pageSize = try { com.xyecoc.mail.util.RemoteConfigManager.inboxPageSize } catch (_: Exception) { 20 }
+                                val minId = if (page == 1 && cleanedMails.size < pageSize) 0L else (fetchedIds.minOrNull() ?: 0L)
+                                if (page == 1 && lastMailId == 0L) {
+                                    mailDao.deleteMailsNotInList(folder, minId, fetchedIds)
+                                } else {
+                                    val maxId = fetchedIds.maxOrNull() ?: Long.MAX_VALUE
+                                    mailDao.deleteMailsNotInListRange(folder, minId, maxId, fetchedIds)
+                                }
+                            }
                         }
                     }
                 }
+                response.folders?.let { db?.folderDao()?.insertFolders(it) }
+                response.tags?.let { db?.tagDao()?.insertTags(it) }
             }
-            response.folders?.let { db.folderDao().insertFolders(it) }
-            response.tags?.let { db.tagDao().insertTags(it) }
+
+            val database = db
+            if (database != null) {
+                database.withTransaction {
+                    runDaoOps()
+                }
+            } else {
+                runDaoOps()
+            }
+
+            return@withContext if (cleanedMails != null) response.copy(mails = cleanedMails) else response
         }
         response
     }
 
     suspend fun fetchMailDetails(mailId: Long): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(
             service = "mail",
             action = "view",
@@ -242,39 +273,8 @@ class MailRepository(
     }
 
     suspend fun fetchMailBodyHtml(mailId: Long): String = withContext(Dispatchers.IO) {
-        try {
-            val token = prefs.getToken() ?: ""
-            val url = "https://cdn.xyecoc.com/mail/$token/$mailId?token=$token"
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", "XyecocMail/1.0.3 (Android)")
-                .header("Cookie", "authorization=$token")
-                .build()
-            val response = api.client.newCall(request).execute()
-            if (response.isSuccessful) {
-                val body = response.body?.string() ?: ""
-                if (body.trim() != "404" && body.isNotBlank()) {
-                    return@withContext com.xyecoc.mail.util.CloudflareUtils.cleanHtml(body)
-                }
-            }
-
-            // Fallback: legacy endpoint согласно разделу 2.3 API Reference
-            val fallbackUrl = "https://cdn.xyecoc.com/mail/legacy/$mailId"
-            val fallbackRequest = Request.Builder()
-                .url(fallbackUrl)
-                .header("User-Agent", "XyecocMail/1.0.3 (Android)")
-                .build()
-            val fallbackResp = api.client.newCall(fallbackRequest).execute()
-            if (fallbackResp.isSuccessful) {
-                val fallbackBody = fallbackResp.body?.string() ?: ""
-                if (fallbackBody.trim() != "404" && fallbackBody.isNotBlank()) {
-                    return@withContext com.xyecoc.mail.util.CloudflareUtils.cleanHtml(fallbackBody)
-                }
-            }
-            ""
-        } catch (e: Exception) {
-            ""
-        }
+        val token = prefs?.getToken() ?: ""
+        api.fetchMailBodyHtml(mailId, explicitToken = token)
     }
 
     suspend fun sendMail(
@@ -282,7 +282,9 @@ class MailRepository(
         subject: String,
         messageHtml: String,
         attachments: List<Attachment> = emptyList(),
-        isDraft: Boolean = false
+        isDraft: Boolean = false,
+        draftId: Long? = null,
+        replyToMailId: Long? = null
     ): ApiResponse<Any> = withContext(Dispatchers.IO) {
         val persistedMeta = outboxManager?.persistAttachments(attachments) ?: emptyList()
         val payload = SendMailPayload(
@@ -290,16 +292,18 @@ class MailRepository(
             subject = subject,
             messageHtml = messageHtml,
             isDraft = isDraft,
-            attachments = persistedMeta
+            attachments = persistedMeta,
+            draftId = draftId,
+            replyToMailId = replyToMailId
         )
 
-        val actionId = db.pendingActionDao().insertAction(
+        val actionId = db?.pendingActionDao()?.insertAction(
             PendingAction(
                 actionType = ActionType.SEND_MAIL.name,
                 payloadJson = gson.toJson(payload),
                 status = ActionStatus.PENDING.name
             )
-        )
+        ) ?: -1L
 
         dispatcher?.triggerDispatch()
         ApiResponse(status = 1, message = "Письмо сохранено в исходящие", id = actionId)
@@ -310,7 +314,9 @@ class MailRepository(
         subject: String,
         messageHtml: String,
         attachments: List<Attachment> = emptyList(),
-        isDraft: Boolean = false
+        isDraft: Boolean = false,
+        draftId: Long? = null,
+        replyToMailId: Long? = null
     ): Result<Long> = withContext(Dispatchers.IO) {
         try {
             val persistedMeta = outboxManager?.persistAttachments(attachments) ?: emptyList()
@@ -319,16 +325,18 @@ class MailRepository(
                 subject = subject,
                 messageHtml = messageHtml,
                 isDraft = isDraft,
-                attachments = persistedMeta
+                attachments = persistedMeta,
+                draftId = draftId,
+                replyToMailId = replyToMailId
             )
 
-            val actionId = db.pendingActionDao().insertAction(
+            val actionId = db?.pendingActionDao()?.insertAction(
                 PendingAction(
                     actionType = ActionType.SEND_MAIL.name,
                     payloadJson = gson.toJson(payload),
                     status = ActionStatus.PENDING.name
                 )
-            )
+            ) ?: -1L
 
             dispatcher?.triggerDispatch()
             Result.success(actionId)
@@ -337,22 +345,22 @@ class MailRepository(
         }
     }
 
-    fun getOutboxCount(): Flow<Int> = db.pendingActionDao().getOutboxCount()
-    fun getOutboxActions(): Flow<List<PendingAction>> = db.pendingActionDao().getOutboxActions()
+    fun getOutboxCount(): Flow<Int> = db?.pendingActionDao()?.getOutboxCount() ?: kotlinx.coroutines.flow.flowOf(0)
+    fun getOutboxActions(): Flow<List<PendingAction>> = db?.pendingActionDao()?.getOutboxActions() ?: kotlinx.coroutines.flow.emptyFlow()
 
     suspend fun performMailAction(mailId: Long, action: String, value: Any? = null, folder: String? = null): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val currentMail = db.mailDao().getMailById(mailId)
+        val currentMail = db?.mailDao()?.getMailById(mailId)
         val snapshotJson = currentMail?.let { gson.toJson(it) }
 
         when (action) {
-            "read" -> db.mailDao().updateReadStatus(mailId, (value as? Boolean) ?: true)
-            "delete" -> db.mailDao().deleteMail(mailId)
-            "important" -> db.mailDao().updateImportantStatus(mailId, (value as? Boolean) ?: true)
-            "move-to-folder" -> (value as? String)?.let { db.mailDao().moveToFolder(mailId, it) }
+            "read" -> db?.mailDao()?.updateReadStatus(mailId, (value as? Boolean) ?: true)
+            "delete" -> db?.mailDao()?.deleteMail(mailId)
+            "important" -> db?.mailDao()?.updateImportantStatus(mailId, (value as? Boolean) ?: true)
+            "move-to-folder" -> (value as? String)?.let { db?.mailDao()?.moveToFolder(mailId, it) }
         }
 
         val payload = MailActionPayload(mailId = mailId, action = action, value = value, folder = folder)
-        db.pendingActionDao().insertAction(
+        db?.pendingActionDao()?.insertAction(
             PendingAction(
                 actionType = ActionType.MAIL_ACTION.name,
                 payloadJson = gson.toJson(payload),
@@ -366,12 +374,12 @@ class MailRepository(
     }
 
     suspend fun batchDeleteMails(mailIds: List<Long>, folder: String? = null): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val currentMails = mailIds.mapNotNull { db.mailDao().getMailById(it) }
+        val currentMails = mailIds.mapNotNull { db?.mailDao()?.getMailById(it) }
         val snapshotJson = gson.toJson(currentMails)
 
-        db.mailDao().deleteMails(mailIds)
+        db?.mailDao()?.deleteMails(mailIds)
         val payload = BatchDeletePayload(mailIds = mailIds, folder = folder)
-        db.pendingActionDao().insertAction(
+        db?.pendingActionDao()?.insertAction(
             PendingAction(
                 actionType = ActionType.BATCH_DELETE.name,
                 payloadJson = gson.toJson(payload),
@@ -384,12 +392,12 @@ class MailRepository(
     }
 
     suspend fun markAllRead(folder: String = "inbox"): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val unreadIds = db.mailDao().getUnreadMailIdsByFolder(folder)
+        val unreadIds = db?.mailDao()?.getUnreadMailIdsByFolder(folder) ?: emptyList()
         val snapshotJson = gson.toJson(unreadIds)
 
-        db.mailDao().markFolderAsRead(folder)
+        db?.mailDao()?.markFolderAsRead(folder)
         val payload = MarkAllReadPayload(folder = folder)
-        db.pendingActionDao().insertAction(
+        db?.pendingActionDao()?.insertAction(
             PendingAction(
                 actionType = ActionType.MARK_ALL_READ.name,
                 payloadJson = gson.toJson(payload),
@@ -403,7 +411,7 @@ class MailRepository(
 
     suspend fun reportViolation(mailId: Long, violationType: String): ApiResponse<Any> = withContext(Dispatchers.IO) {
         val payload = ReportViolationPayload(mailId = mailId, violationType = violationType)
-        db.pendingActionDao().insertAction(
+        db?.pendingActionDao()?.insertAction(
             PendingAction(
                 actionType = ActionType.REPORT_VIOLATION.name,
                 payloadJson = gson.toJson(payload),
@@ -416,7 +424,7 @@ class MailRepository(
 
     suspend fun blockSender(mailId: Long): ApiResponse<Any> = withContext(Dispatchers.IO) {
         val payload = BlockSenderPayload(mailId = mailId)
-        db.pendingActionDao().insertAction(
+        db?.pendingActionDao()?.insertAction(
             PendingAction(
                 actionType = ActionType.BLOCK_SENDER.name,
                 payloadJson = gson.toJson(payload),
@@ -430,22 +438,22 @@ class MailRepository(
 
 class SettingsRepository(
     private val api: ApiService = ApiService(),
-    private val prefs: SecurePrefs = XyecocApp.instance.securePrefs,
-    private val db: AppDatabase = XyecocApp.instance.database
+    private val prefs: SecurePrefs? = try { XyecocApp.instance.securePrefs } catch (_: Throwable) { null },
+    private val db: AppDatabase? = try { XyecocApp.instance.database } catch (_: Throwable) { null }
 ) {
-    fun getLocalAliases(): Flow<List<AliasAddress>> = db.aliasDao().getAllAliases()
-    fun getLocalFilters(): Flow<List<FilterItem>> = db.filterDao().getAllFilters()
-    fun getLocalFolders(): Flow<List<Folder>> = db.folderDao().getAllFolders()
-    fun getLocalTags(): Flow<List<Tag>> = db.tagDao().getAllTags()
+    fun getLocalAliases(): Flow<List<AliasAddress>> = db?.aliasDao()?.getAllAliases() ?: kotlinx.coroutines.flow.emptyFlow()
+    fun getLocalFilters(): Flow<List<FilterItem>> = db?.filterDao()?.getAllFilters() ?: kotlinx.coroutines.flow.emptyFlow()
+    fun getLocalFolders(): Flow<List<Folder>> = db?.folderDao()?.getAllFolders() ?: kotlinx.coroutines.flow.emptyFlow()
+    fun getLocalTags(): Flow<List<Tag>> = db?.tagDao()?.getAllTags() ?: kotlinx.coroutines.flow.emptyFlow()
 
     suspend fun getProfile(): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(service = "account", action = "profile", token = token)
         api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
     }
 
     suspend fun updateProfile(firstName: String, lastName: String, signature: String, replySig: Boolean, newSig: Boolean): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         
         val dataMap = mutableMapOf<String, Any>(
             "first_name" to firstName,
@@ -465,13 +473,13 @@ class SettingsRepository(
     }
 
     suspend fun getSecurityInfo(): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(service = "account", action = "security", token = token)
         api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
     }
 
     suspend fun checkPassword(password: String): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(
             service = "account",
             action = "password-check",
@@ -482,7 +490,7 @@ class SettingsRepository(
     }
 
     suspend fun updatePassword(oldPass: String, newPass: String, code2fa: String?): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(
             service = "account",
             action = "update-password",
@@ -491,16 +499,18 @@ class SettingsRepository(
                 put("password", oldPass)
                 put("password_new", newPass)
                 put("password_new_repeat", newPass)
-                if (!code2fa.isNullOrBlank()) {
-                    put("2fa_code", code2fa)
-                }
             }
         )
+        if (!code2fa.isNullOrBlank()) {
+            val email = prefs?.getEmail().orEmpty()
+            val verify = check2fa(email, oldPass, code2fa, removeAuth = false)
+            if (!verify.isSuccess()) return@withContext verify
+        }
         api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
     }
 
     suspend fun generate2faQr(password: String): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(
             service = "account",
             action = "2fa-qr",
@@ -511,7 +521,7 @@ class SettingsRepository(
     }
 
     suspend fun verifyAndEnable2fa(email: String, password: String, secret: String, code: String): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val data = mapOf(
             "password" to password,
             "secret" to secret,
@@ -527,7 +537,7 @@ class SettingsRepository(
     }
 
     suspend fun check2fa(email: String, password: String, code: String, removeAuth: Boolean): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(
             service = "account",
             action = "2fa-check",
@@ -544,7 +554,7 @@ class SettingsRepository(
     }
 
     suspend fun disable2fa(password: String): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(
             service = "account",
             action = "2fa-delete",
@@ -555,7 +565,9 @@ class SettingsRepository(
     }
 
     suspend fun setReserveEmail(password: String, reserveEmail: String): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val passwordResponse = checkPassword(password)
+        if (passwordResponse.status != 1) return@withContext passwordResponse
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(
             service = "account",
             action = "reserve-email",
@@ -566,7 +578,7 @@ class SettingsRepository(
     }
 
     suspend fun deleteOrCancelAccount(password: String): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(
             service = "account",
             action = "delete",
@@ -577,22 +589,22 @@ class SettingsRepository(
     }
 
     suspend fun fetchFoldersAndTags(): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(service = "account", action = "folders_tags", token = token)
         val resp = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
         if (resp.isSuccess()) {
             resp.folders?.let { folders ->
-                db.folderDao().replaceAll(folders)
+                db?.folderDao()?.replaceAll(folders)
             }
             resp.tags?.let { tags ->
-                db.tagDao().replaceAll(tags)
+                db?.tagDao()?.replaceAll(tags)
             }
         }
         resp
     }
 
     suspend fun createFolder(name: String): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(
             service = "mail",
             action = "folder-new",
@@ -605,7 +617,7 @@ class SettingsRepository(
     }
 
     suspend fun editFolder(id: Long, name: String, from: String, contains: String): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(
             service = "mail",
             action = "folder-edit",
@@ -618,7 +630,7 @@ class SettingsRepository(
     }
 
     suspend fun deleteFolder(id: Long): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(
             service = "mail",
             action = "folder-delete",
@@ -626,12 +638,12 @@ class SettingsRepository(
             data = mapOf("id" to id)
         )
         val resp = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
-        db.folderDao().deleteFolder(id)
+        db?.folderDao()?.deleteFolder(id)
         resp
     }
 
     suspend fun createTag(name: String, colorHex: String): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(
             service = "mail",
             action = "tag-new",
@@ -644,7 +656,7 @@ class SettingsRepository(
     }
 
     suspend fun editTag(id: Long, name: String, colorHex: String, from: String, contains: String): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(
             service = "mail",
             action = "tag-edit",
@@ -657,7 +669,7 @@ class SettingsRepository(
     }
 
     suspend fun deleteTag(id: Long): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(
             service = "mail",
             action = "tag-delete",
@@ -665,24 +677,24 @@ class SettingsRepository(
             data = mapOf("id" to id)
         )
         val resp = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
-        db.tagDao().deleteTag(id)
+        db?.tagDao()?.deleteTag(id)
         resp
     }
 
     suspend fun fetchFilters(): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(service = "account", action = "filters", token = token)
         val resp = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
         if (resp.isSuccess()) {
             resp.filters?.let { filters ->
-                db.filterDao().replaceAll(filters)
+                db?.filterDao()?.replaceAll(filters)
             }
         }
         resp
     }
 
     suspend fun createFilter(from: String, contains: String, folderId: Long?, action: String): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(
             service = "mail",
             action = "filter-new",
@@ -700,7 +712,7 @@ class SettingsRepository(
     }
 
     suspend fun deleteFilter(id: Long): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(
             service = "mail",
             action = "filter-delete",
@@ -708,24 +720,24 @@ class SettingsRepository(
             data = mapOf("id" to id)
         )
         val resp = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
-        db.filterDao().deleteFilter(id)
+        db?.filterDao()?.deleteFilter(id)
         resp
     }
 
     suspend fun fetchAddresses(): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(service = "account", action = "addresses", token = token)
         val resp = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
         if (resp.isSuccess()) {
             resp.addresses?.let { addresses ->
-                db.aliasDao().replaceAll(addresses)
+                db?.aliasDao()?.replaceAll(addresses)
             }
         }
         resp
     }
 
     suspend fun createAlias(aliasEmail: String): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(
             service = "account",
             action = "register",
@@ -743,7 +755,7 @@ class SettingsRepository(
     }
 
     suspend fun deleteAlias(id: Long): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(
             service = "mail",
             action = "address-delete",
@@ -751,30 +763,30 @@ class SettingsRepository(
             data = mapOf("id" to id)
         )
         val resp = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
-        db.aliasDao().deleteAlias(id)
+        db?.aliasDao()?.deleteAlias(id)
         resp
     }
 }
 
 class SupportRepository(
     private val api: ApiService = ApiService(),
-    private val prefs: SecurePrefs = XyecocApp.instance.securePrefs,
-    private val db: AppDatabase = XyecocApp.instance.database
+    private val prefs: SecurePrefs? = try { XyecocApp.instance.securePrefs } catch (_: Throwable) { null },
+    private val db: AppDatabase? = try { XyecocApp.instance.database } catch (_: Throwable) { null }
 ) {
-    fun getLocalFeedbacks(): Flow<List<FeedbackItem>> = db.feedbackDao().getAllFeedbacks()
+    fun getLocalFeedbacks(): Flow<List<FeedbackItem>> = db?.feedbackDao()?.getAllFeedbacks() ?: kotlinx.coroutines.flow.emptyFlow()
 
     suspend fun fetchQuestions(): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(service = "account", action = "questions", token = token)
         val resp = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
         if (resp.isSuccess()) {
-            resp.questions?.let { db.feedbackDao().insertFeedbacks(it) }
+            resp.questions?.let { db?.feedbackDao()?.insertFeedbacks(it) }
         }
         resp
     }
 
     suspend fun createTicket(type: String, subject: String, message: String, attachments: List<Any> = emptyList()): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(
             service = "admin",
             action = "feedback-new",
@@ -792,7 +804,7 @@ class SupportRepository(
     }
 
     suspend fun feedbackAction(id: Long, action: String): ApiResponse<Any> = withContext(Dispatchers.IO) {
-        val token = prefs.getToken() ?: ""
+        val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(
             service = "account",
             action = "feedback-action",
@@ -801,7 +813,7 @@ class SupportRepository(
         )
         val resp = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
         if (action == "delete") {
-            db.feedbackDao().deleteFeedback(id)
+            db?.feedbackDao()?.deleteFeedback(id)
         }
         resp
     }

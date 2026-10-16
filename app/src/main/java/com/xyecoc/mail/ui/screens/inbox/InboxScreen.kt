@@ -87,7 +87,14 @@ fun InboxScreen(
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
-            ModalDrawerSheet {
+             ModalDrawerSheet(
+                 modifier = Modifier.fillMaxHeight()
+             ) {
+              Column(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .verticalScroll(rememberScrollState())
+              ) {
                 Spacer(Modifier.height(16.dp))
                 Row(
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
@@ -246,6 +253,7 @@ fun InboxScreen(
                     },
                     modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
                 )
+              }
             }
         }
     ) {
@@ -437,7 +445,7 @@ fun InboxScreen(
                     }
 
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        if (displayedMails.isEmpty()) {
+                        if (!isRefreshing && displayedMails.isEmpty()) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -465,6 +473,13 @@ fun InboxScreen(
                                     Text("Обновить")
                                 }
                                 Spacer(modifier = Modifier.height(64.dp))
+                            }
+                        } else if (isRefreshing && displayedMails.isEmpty()) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator()
                             }
                         } else {
                             LazyColumn(
