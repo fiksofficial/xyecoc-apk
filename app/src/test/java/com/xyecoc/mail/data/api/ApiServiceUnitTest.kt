@@ -459,6 +459,85 @@ class ApiServiceUnitTest {
         assertEquals(1, server.requestCount)
     }
 
+    @Test
+    fun testRealBackendMailDefaultWithSecurityPrivateDoesNotTriggerAuthError() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody(
+            """{"mails":[{"id":105,"subject":"Real Inbox Mail","from_email":"sender@xyecoc.com"}],"folders":[{"id":10,"name":"Work"}],"tags":[{"id":20,"name":"Urgent","color":"#FF0000"}],"total":{"inbox":1},"service":"mail","action":"default","security":"private"}"""
+        ))
+
+        val api = ApiService(
+            baseUrl = server.url("/").toString(),
+            client = shortTimeoutClient(),
+            tokenProvider = { "valid_jwt_token" }
+        )
+
+        val response = api.request(
+            RequestPayload(service = "mail", action = "default"),
+            object : TypeToken<ApiResponse<Any>>() {}
+        )
+
+        assertTrue("mail/default with security:private and mails payload must succeed", response.isSuccess())
+        assertNull("error must be null for valid mail/default response", response.error)
+        assertEquals(1, response.mails?.size)
+        assertEquals(105L, response.mails?.first()?.id)
+        assertEquals("Must not trigger refresh-token on valid mail/default response", 1, server.requestCount)
+    }
+
+    @Test
+    fun testRealBackendAccountSecurityAndProfileWithUserRowStatusZeroSucceeds() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody(
+            """{"id":39140,"email":"fiks@xyecoc.com","first_name":"Фикс","last_name":".","status":0,"storage_used":932.77,"storage_total":1050000,"signature":null,"signature_reply":false,"signature_new":false,"two_factor":"JLGUW2MB3XYMHA2RHYUEF3ASFOPT4MMF","reserve_email":"fiksyt@proton.me","service":"account","action":"security","security":"private"}"""
+        ))
+
+        val api = ApiService(
+            baseUrl = server.url("/").toString(),
+            client = shortTimeoutClient(),
+            tokenProvider = { "valid_jwt_token" }
+        )
+
+        val response = api.request(
+            RequestPayload(service = "account", action = "security"),
+            object : TypeToken<ApiResponse<Any>>() {}
+        )
+
+        assertTrue("account/security with user row status:0 must be treated as successful", response.isSuccess())
+        assertNull("error must be null when status:0 comes from user profile row", response.error)
+        assertTrue(response.isTwoFactorEnabled())
+        assertEquals("fiksyt@proton.me", response.reserveEmail)
+        assertEquals("Must not trigger refresh-token on valid account/security response", 1, server.requestCount)
+    }
+
+    @Test
+    fun testRealBackendPrivateEndpointsWithSecurityPrivateDoNotTriggerAuthError() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody(
+            """{"data":{"id":500,"subject":"View Mail","from_email":"a@b.com"},"service":"mail","action":"view","security":"private"}"""
+        ))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(
+            """{"filters":[{"id":1,"from":"spam@example.com","contains":"","folder":0,"action":"delete"}],"service":"account","action":"filters","security":"private"}"""
+        ))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(
+            """{"addresses":[{"id":2,"email":"alias@xyecoc.com"}],"service":"account","action":"addresses","security":"private"}"""
+        ))
+
+        val api = ApiService(
+            baseUrl = server.url("/").toString(),
+            client = shortTimeoutClient(),
+            tokenProvider = { "valid_jwt_token" }
+        )
+
+        val viewResp = api.request(RequestPayload(service = "mail", action = "view"), object : TypeToken<ApiResponse<Any>>() {})
+        val filtersResp = api.request(RequestPayload(service = "account", action = "filters"), object : TypeToken<ApiResponse<Any>>() {})
+        val addressesResp = api.request(RequestPayload(service = "account", action = "addresses"), object : TypeToken<ApiResponse<Any>>() {})
+
+        assertTrue(viewResp.isSuccess())
+        assertNull(viewResp.error)
+        assertTrue(filtersResp.isSuccess())
+        assertNull(filtersResp.error)
+        assertTrue(addressesResp.isSuccess())
+        assertNull(addressesResp.error)
+        assertEquals(3, server.requestCount)
+    }
+
     private fun shortTimeoutClient() = ApiService.sharedClient.newBuilder()
         .connectTimeout(500, TimeUnit.MILLISECONDS)
         .readTimeout(500, TimeUnit.MILLISECONDS)

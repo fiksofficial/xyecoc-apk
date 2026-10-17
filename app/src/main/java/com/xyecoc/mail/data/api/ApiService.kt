@@ -127,26 +127,28 @@ class ApiService(
                     val msg = parsed.message?.lowercase() ?: ""
                     val isAuthMessage = (parsed.status == 0 || parsed.status == null) &&
                         (msg.contains("authenticate") || msg.contains("expired") || msg.contains("invalid token") || msg.contains("token"))
-                    val isSecurityPrivateAuthError = parsed.status != 1 && parsed.security == "private" && !parsed.hasPrivateAccountPayload
+                    val isSecurityPrivateAuthError = parsed.status != 1 && parsed.security == "private" && !parsed.hasValidPayload
 
                     val isAuthError = isHttpAuthError || isAuthMessage || isSecurityPrivateAuthError
 
                     if (isAuthError && canRetryAuth && effectivePayload.action != "refresh-token" && effectivePayload.action != "authorization") {
-                        Log.w("XyecocApi", "Token expired or auth error ($msg). Refreshing token...")
+                        Log.w("XyecocApi", "Token expired or auth error ($msg) on ${effectivePayload.service}/${effectivePayload.action}. Refreshing token...")
                         val newToken = tryRefreshToken(effectiveToken)
                         if (!newToken.isNullOrBlank()) {
-                            Log.d("XyecocApi", "Token refreshed successfully. Retrying request...")
+                            Log.i("XyecocApi", "Token refreshed successfully. Retrying ${effectivePayload.service}/${effectivePayload.action}...")
                             return@withContext request(effectivePayload.copy(token = newToken), typeToken, canRetryAuth = false)
                         }
                     }
 
-                    return@withContext if (isAuthError && parsed.error.isNullOrBlank()) {
+                    val finalResponse = if (isAuthError && parsed.error.isNullOrBlank()) {
                         parsed.copy(error = "Authentication required", status = 0)
-                    } else if (parsed.status == 0 && parsed.error.isNullOrBlank()) {
+                    } else if (parsed.status == 0 && !(parsed.hasPrivateAccountPayload && parsed.message == null) && parsed.error.isNullOrBlank()) {
                         parsed.copy(error = parsed.message ?: "Request failed with status 0")
                     } else {
                         parsed
                     }
+                    Log.i("XyecocApi", "<- ${effectivePayload.service}/${effectivePayload.action} http=$responseCode ok=${finalResponse.isSuccess()}")
+                    return@withContext finalResponse
                 } else {
                     lastError = "HTTP error: $responseCode"
                     lastHttpStatusCode = responseCode
@@ -186,6 +188,7 @@ class ApiService(
                 val refreshPayload = RequestPayload(
                     service = "account",
                     action = "refresh-token",
+                    token = oldToken,
                     data = mapOf("token" to oldToken)
                 )
                 val jsonBody = serializeRequest(refreshPayload)
@@ -303,7 +306,7 @@ class ApiService(
         if (trimmed.startsWith("{") && trimmed.contains("\"security\"") && trimmed.contains("\"private\"")) {
             return try {
                 val parsed = gson.fromJson<ApiResponse<Any>>(trimmed, object : TypeToken<ApiResponse<Any>>() {}.type)
-                parsed != null && parsed.security == "private" && !parsed.hasPrivateAccountPayload
+                parsed != null && parsed.security == "private" && !parsed.hasValidPayload
             } catch (_: Exception) {
                 false
             }

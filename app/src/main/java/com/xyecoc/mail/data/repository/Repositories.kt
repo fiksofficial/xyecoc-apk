@@ -118,6 +118,7 @@ class AuthRepository(
         val payload = RequestPayload(
             service = "account",
             action = "refresh-token",
+            token = expiredToken,
             data = mapOf("token" to expiredToken)
         )
         val resp = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})

@@ -230,14 +230,24 @@ data class ApiResponse<T>(
 ) {
     val hasPrivateAccountPayload: Boolean
         get() = security == "private" &&
-            (id != null || !email.isNullOrBlank() || firstName != null || signature != null || twoFactor != null || reserveEmail != null)
+            (id != null || !email.isNullOrBlank() || firstName != null || signature != null ||
+                twoFactor != null || reserveEmail != null || storageUsed != null || storageTotal != null ||
+                !qr.isNullOrBlank() || !qrImage.isNullOrBlank() || !secret.isNullOrBlank())
+
+    val hasValidPayload: Boolean
+        get() = mails != null || mail != null || folders != null || tags != null ||
+            filters != null || addresses != null || questions != null ||
+            data != null || !token.isNullOrBlank() || nothingChanged == true ||
+            lastMailId != null || total != null ||
+            !qr.isNullOrBlank() || !qrImage.isNullOrBlank() || !secret.isNullOrBlank() ||
+            hasPrivateAccountPayload
 
     fun isSuccess(): Boolean {
         if (error != null) return false
-        if (status == 0) return false
         if (status == 1) return true
-        return mails != null || mail != null || folders != null || tags != null || filters != null || addresses != null || questions != null ||
-            data != null || !token.isNullOrBlank() || hasPrivateAccountPayload
+        if (hasPrivateAccountPayload && message == null) return true
+        if (status == 0) return false
+        return hasValidPayload
     }
 
     fun isTwoFactorEnabled(): Boolean = try {
