@@ -1,0 +1,4495 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Xyecoc Mail Complete API Specification (Reverse-Engineered from HTTrack Dump & Live Backend Probes)",
+    "version": "6.0.0",
+    "summary": "Exhaustive OpenAPI 3.1.0 specification for xyecoc.com (REST RPC, Socket.IO v4 WebSocket, and CDN).",
+    "description": "Complete, reverse-engineered specification of the **xyecoc.com** mail service API based on:\n1. Full `httrack` website mirror (`js/main5103.js` v6.0, `js/core5103.js` v6.0, and all authenticated HTML templates).\n2. 87 live backend probes against `https://api.xyecoc.com/request` and `https://cdn.xyecoc.com`.\n\n### Architecture Overview\n- **Primary RPC Endpoint (`POST https://api.xyecoc.com/request`)**: Accepts a JSON envelope with `service` (`\"account\" | \"mail\" | \"admin\"`), `action`, optional `token` (JWT), `currentLang` (`\"ru\" | \"en\"`), `params`, and `data`.\n- **WebSocket (`wss://api.xyecoc.com/socket.io/?EIO=4&transport=websocket`)**: Socket.IO v4.1.2 transport. Client emits `'request'` with the exact same JSON payload as `POST /request`; server emits `'response'` with the exact same JSON response.\n- **CDN (`https://cdn.xyecoc.com`)**: Serves rendered HTML email bodies (`/mail/{token}/{mailId}`, `/mail/legacy/{mailId}`) and binary email attachments (`/data/attachments/mails/{YYYY-MM-DD}/{attachmentId}.{extension}?token={token}`).\n\n### Critical Backend Quirks & Error Handling Rules\n1. **Root-Level `users` Row Spread (`account/profile` & `account/security`)**: Unlike mutation endpoints where `status: 1` means success and `status: 0` means error, `account/profile` and `account/security` spread the PostgreSQL `users` table row directly into the root JSON object. Because `users.status` is `0` (active user account state), the response has `\"status\": 0` alongside `\"id\"`, `\"email\"`, and `\"security\": \"private\"`. Clients **must not** treat `status == 0` as an error when `id` or `email` is present at the root.\n2. **Private vs Public Auth Errors**:\n   - Missing token on private endpoints returns `{\"error\": \"authentication_required\"}`.\n   - Invalid/forged JWT token on private endpoints returns `{\"status\": 0, \"message\": \"authenticate error\", \"service\": \"...\", \"action\": \"...\", \"security\": \"private\"}`.\n   - Wrong credentials on `account/authorization` returns `{\"status\": 0, \"message\": \"authenticate error\", \"service\": \"account\", \"action\": \"authorization\", \"security\": \"public\"}`.\n   - Expired JWT returns `{\"status\": 0, \"message\": \"expired\"}`.\n3. **Silent Fallthrough on Unknown or Role-Gated Actions**:\n   - Unknown `service` returns `{\"error\": \"service_not_allowed\"}`.\n   - Unknown `action` on a valid `service`, OR calling `service: \"admin\"` (including `admin/feedback-new`) from a regular user account (`group == 1`), returns `{\"service\": \"<service>\", \"action\": \"<action>\", \"security\": \"private\"}` **without any `status` field**.\n4. **`check-mailbox` & `reserve-email` Inverted Message Naming**:\n   - When checking an available mailbox in `account/check-mailbox`, the server returns `{\"status\": 1, \"message\": \"email not exists\"}` (`status: 1` = available!).\n   - When setting a reserve email in `account/reserve-email`, success also returns `{\"status\": 1, \"message\": \"email not exists\"}`.\n5. **New Account Send Restriction (`sent_denied`)**:\n   - Newly registered accounts have `sent_access: 0` by default. Calling `mail/message-new` (even with `draft: true`) returns `{\"status\": 0, \"message\": \"sent_denied\"}`. Users must request send access via Telegram support (`https://t.me/m/0asmI6p2OWU0`).\n6. **Cloudflare 502 on Non-Existent `mail_id`**:\n   - Calling `mail/reply`, `mail/reply-confirm`, or `mail/mail-action` (`important`, `read`, `move-to-tag`, `move-to-folder`, `violation`) with a non-existent `mail_id` causes an unhandled `TypeError` on the backend Node worker, resulting in an HTTP `502 Bad Gateway` (`error code: 502`) from Cloudflare.",
+    "contact": {
+      "name": "Xyecoc Support (Telegram)",
+      "url": "https://t.me/m/cvuQusUtYzZk"
+    }
+  },
+  "servers": [
+    {
+      "url": "https://api.xyecoc.com",
+      "description": "Primary RPC API & Socket.IO v4 Server"
+    },
+    {
+      "url": "https://cdn.xyecoc.com",
+      "description": "Email Body HTML & Attachment CDN Server"
+    },
+    {
+      "url": "https://xyecoc.com",
+      "description": "Frontend Web Server & Static Assets"
+    }
+  ],
+  "tags": [
+    {
+      "name": "RPC",
+      "description": "Unified JSON RPC endpoint (`POST /request`) and Socket.IO `'request'`/`'response'` events"
+    },
+    {
+      "name": "Account - Public",
+      "description": "Unauthenticated authentication, registration, password recovery, and token refresh actions (`service: \"account\"`, `security: \"public\"`)"
+    },
+    {
+      "name": "Account - Private",
+      "description": "Authenticated user profile, security, 2FA, reserve email, folders/tags/filters/addresses listing, and support tickets (`service: \"account\"`, `security: \"private\"`)"
+    },
+    {
+      "name": "Mail",
+      "description": "Mailbox listing, filtering, search, viewing, composing, drafts, replying, mail actions, and folder/tag/filter/alias CRUD (`service: \"mail\"`, `security: \"private\"`)"
+    },
+    {
+      "name": "Admin",
+      "description": "Support ticket creation and administrator management actions (`service: \"admin\"`, `security: \"private\"`)"
+    },
+    {
+      "name": "CDN",
+      "description": "HTML email body rendering and attachment file downloads (`https://cdn.xyecoc.com`)"
+    }
+  ],
+  "paths": {
+    "/request": {
+      "post": {
+        "tags": [
+          "RPC"
+        ],
+        "operationId": "rpcRequest",
+        "summary": "Unified RPC Dispatcher (All Services & Actions)",
+        "description": "Dispatches an RPC action to `account`, `mail`, or `admin` service. Every virtual path `/request#{service}/{action}` documented below is sent to `POST https://api.xyecoc.com/request` (or emitted as a Socket.IO `'request'` event).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RpcRequestEnvelope"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "RPC JSON response (`status: 1` success, `status: 0` error, `status: 2` 2FA required, root entity object, or `{error: ...}`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RpcResponseEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON body (`SyntaxError: Unexpected token ... in JSON`)."
+          },
+          "502": {
+            "description": "Cloudflare 502 Bad Gateway (`error code: 502`) when backend crashes on non-existent `mail_id` in `mail/reply`, `mail/reply-confirm`, or certain `mail/mail-action` operations."
+          }
+        }
+      }
+    },
+    "/request#account/authorization": {
+      "post": {
+        "tags": [
+          "Account - Public"
+        ],
+        "operationId": "accountAuthorization",
+        "summary": "Authenticate user with email/username and password",
+        "description": "Authenticates a user. `data.email` accepts either the local username (`\"apitest20261017a\"`) or full email (`\"apitest20261017a@xyecoc.com\"`). Sets an `httpOnly` cookie `token` and returns the JWT in `data.token`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountAuthorizationRequest"
+              },
+              "example": {
+                "service": "account",
+                "action": "authorization",
+                "data": {
+                  "email": "apitest20261017a",
+                  "password": "TestPassword123"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1` with JWT token, `status: 2` if 2FA is enabled on the account, or `status: 0` with `message: \"authenticate error\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountAuthorizationResponse"
+                },
+                "examples": {
+                  "success": {
+                    "value": {
+                      "status": 1,
+                      "data": {
+                        "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+                      },
+                      "message": "authenticated successfully",
+                      "service": "account",
+                      "action": "authorization",
+                      "security": "public"
+                    }
+                  },
+                  "two_factor_required": {
+                    "value": {
+                      "status": 2,
+                      "service": "account",
+                      "action": "authorization",
+                      "security": "public"
+                    }
+                  },
+                  "invalid_credentials": {
+                    "value": {
+                      "status": 0,
+                      "message": "authenticate error",
+                      "service": "account",
+                      "action": "authorization",
+                      "security": "public"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#account/check-mailbox": {
+      "post": {
+        "tags": [
+          "Account - Public"
+        ],
+        "operationId": "accountCheckMailbox",
+        "summary": "Check if a mailbox username is available for registration",
+        "description": "Checks whether a local username (without `@xyecoc.com`) is available. Standard registration requires >= 10 Latin characters/digits (`^[a-zA-Z0-9]{10,}$`). Logins under 10 chars require contacting support (`https://t.me/m/cvuQusUtYzZk`).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountCheckMailboxRequest"
+              },
+              "example": {
+                "service": "account",
+                "action": "check-mailbox",
+                "data": {
+                  "email": "apitest20261017a"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1, message: \"email not exists\"` when available; `status: 0` when taken or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                },
+                "examples": {
+                  "available": {
+                    "value": {
+                      "status": 1,
+                      "message": "email not exists",
+                      "service": "account",
+                      "action": "check-mailbox",
+                      "security": "public"
+                    }
+                  },
+                  "already_taken": {
+                    "value": {
+                      "status": 0,
+                      "message": "email exists",
+                      "service": "account",
+                      "action": "check-mailbox",
+                      "security": "public"
+                    }
+                  },
+                  "too_short_under_10_chars": {
+                    "value": {
+                      "status": 0,
+                      "message": "Ошибка, пожалуйста проверьте правильность введенных данных",
+                      "service": "account",
+                      "action": "check-mailbox",
+                      "security": "public"
+                    }
+                  },
+                  "invalid_chars": {
+                    "value": {
+                      "status": 0,
+                      "message": "invalid data",
+                      "service": "account",
+                      "action": "check-mailbox",
+                      "security": "public"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#account/register": {
+      "post": {
+        "tags": [
+          "Account - Public",
+          "Account - Private"
+        ],
+        "operationId": "accountRegister",
+        "summary": "Register a primary mailbox or create an additional alias address",
+        "description": "Two modes:\n1. **Primary Registration (`additional` omitted/false)**: Public endpoint. `data.email` must be the local part (without `@xyecoc.com`, >= 10 chars). `password` and `password_repeat` must match and be >= 8 chars with at least 1 lowercase letter and 1 digit.\n2. **Additional Alias Creation (`additional: true`)**: Requires valid `token`. Creates a secondary mailbox linked via `parent_id` (`password: \"n/a\"`, `password_repeat: \"n/a\"`, `email` >= 3 chars). Returns `message: \"max users\"` if limit exceeded.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountRegisterRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Registration result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                },
+                "examples": {
+                  "success": {
+                    "value": {
+                      "status": 1,
+                      "message": "Пользователь успешно зарегистрирован",
+                      "service": "account",
+                      "action": "register",
+                      "security": "public"
+                    }
+                  },
+                  "password_mismatch": {
+                    "value": {
+                      "status": 0,
+                      "message": "Пароли не совпадают",
+                      "service": "account",
+                      "action": "register",
+                      "security": "public"
+                    }
+                  },
+                  "max_aliases_reached": {
+                    "value": {
+                      "status": 0,
+                      "message": "max users",
+                      "service": "account",
+                      "action": "register",
+                      "security": "private"
+                    }
+                  },
+                  "generic_error": {
+                    "value": {
+                      "status": 0,
+                      "message": "error",
+                      "service": "account",
+                      "action": "register",
+                      "security": "public"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#account/refresh-token": {
+      "post": {
+        "tags": [
+          "Account - Public"
+        ],
+        "operationId": "accountRefreshToken",
+        "summary": "Refresh an existing or expiring JWT token",
+        "description": "Exchanges an existing JWT (`data.token`) for a fresh 7-day JWT (`data.token`). Used proactively when `< 24h` remaining before `exp` or reactively on `expired`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountRefreshTokenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Refreshed JWT token or error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountAuthorizationResponse"
+                },
+                "examples": {
+                  "success": {
+                    "value": {
+                      "status": 1,
+                      "data": {
+                        "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+                      },
+                      "message": "token refreshed successfully",
+                      "service": "account",
+                      "action": "refresh-token",
+                      "security": "public"
+                    }
+                  },
+                  "invalid_token": {
+                    "value": {
+                      "status": 0,
+                      "message": "invalid token",
+                      "service": "account",
+                      "action": "refresh-token",
+                      "security": "public"
+                    }
+                  },
+                  "invalid_data": {
+                    "value": {
+                      "status": 0,
+                      "message": "invalid data",
+                      "service": "account",
+                      "action": "refresh-token",
+                      "security": "public"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#account/forgot-password": {
+      "post": {
+        "tags": [
+          "Account - Public"
+        ],
+        "operationId": "accountForgotPassword",
+        "summary": "Initiate password recovery via reserve email or support",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountForgotPasswordRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1` if recovery email was sent, or `status: 0, message: \"invalid data\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#account/2fa-check": {
+      "post": {
+        "tags": [
+          "Account - Public",
+          "Account - Private"
+        ],
+        "operationId": "account2faCheck",
+        "summary": "Verify TOTP 2FA code (for login, disabling 2FA, or security changes)",
+        "description": "Verifies a 6-digit TOTP code. When `remove_auth: true`, disables 2FA on the account. During login, after `2fa-check` returns `status: 1`, the client calls `account/authorization` again (or extracts token if returned).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Account2faCheckRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1` on valid code, `status: 0, message: \"error\" | \"invalid data\"` on failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#account/profile": {
+      "post": {
+        "tags": [
+          "Account - Private"
+        ],
+        "operationId": "accountProfile",
+        "summary": "Get current user profile and storage quota",
+        "description": "Returns the full `users` database row spread at the root level. Note that `status` in this response is `0` (representing `users.status = 0`), NOT an error!",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthenticatedActionRequest"
+              },
+              "example": {
+                "service": "account",
+                "action": "profile",
+                "token": "<JWT>"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "User profile fields at root.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserProfileResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#account/update-profile": {
+      "post": {
+        "tags": [
+          "Account - Private"
+        ],
+        "operationId": "accountUpdateProfile",
+        "summary": "Update first name, last name, HTML signature, and signature flags",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountUpdateProfileRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1, message: \"success\"` or `status: 0, message: \"invalid data\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#account/security": {
+      "post": {
+        "tags": [
+          "Account - Private"
+        ],
+        "operationId": "accountSecurity",
+        "summary": "Get security settings (2FA state, reserve email, scheduled deletion)",
+        "description": "Returns the full `users` row spread at the root level (`two_factor`, `reserve_email`, `deleted_at`). Note `status: 0` is `users.status`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthenticatedActionRequest"
+              },
+              "example": {
+                "service": "account",
+                "action": "security",
+                "token": "<JWT>"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "User security state at root.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserProfileResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#account/password-check": {
+      "post": {
+        "tags": [
+          "Account - Private"
+        ],
+        "operationId": "accountPasswordCheck",
+        "summary": "Verify current account password before sensitive operations",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountPasswordRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1, message: \"success\"` or `status: 0, message: \"passwords not match\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#account/update-password": {
+      "post": {
+        "tags": [
+          "Account - Private"
+        ],
+        "operationId": "accountUpdatePassword",
+        "summary": "Change account password",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountUpdatePasswordRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1, message: \"success\"` or `status: 0, message: \"passwords not match\" | \"invalid data\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#account/2fa-qr": {
+      "post": {
+        "tags": [
+          "Account - Private"
+        ],
+        "operationId": "account2faQr",
+        "summary": "Generate TOTP 2FA secret and QR code image",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountPasswordRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Returns `qr` (`otpauth://...`), `qr_image` (`data:image/png;base64,...`), and `secret` (32-char Base32).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Account2faQrResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#account/2fa-update": {
+      "post": {
+        "tags": [
+          "Account - Private"
+        ],
+        "operationId": "account2faUpdate",
+        "summary": "Activate 2FA by confirming TOTP secret and 6-digit code",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Account2faUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1` or `status: 0, message: \"code not match\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#account/reserve-email": {
+      "post": {
+        "tags": [
+          "Account - Private"
+        ],
+        "operationId": "accountReserveEmail",
+        "summary": "Set or update reserve recovery email address",
+        "description": "Saves `data.email` as the user's `reserve_email`. Note: success returns `status: 1, message: \"email not exists\"`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountReserveEmailRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1, message: \"email not exists\"` on success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#account/delete": {
+      "post": {
+        "tags": [
+          "Account - Private"
+        ],
+        "operationId": "accountDelete",
+        "summary": "Toggle 24-hour scheduled account deletion",
+        "description": "If `deleted_at` is `null`, schedules the account for deletion in 24 hours (`deleted_at` = now + 24h). If `deleted_at` is already set, cancels the scheduled deletion and resets `deleted_at` to `null`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountPasswordRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1, message: \"success\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#account/folders_tags": {
+      "post": {
+        "tags": [
+          "Account - Private"
+        ],
+        "operationId": "accountFoldersTags",
+        "summary": "List all custom folders and tags for the current user",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthenticatedActionRequest"
+              },
+              "example": {
+                "service": "account",
+                "action": "folders_tags",
+                "token": "<JWT>"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Lists of `folders` and `tags`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountFoldersTagsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#account/filters": {
+      "post": {
+        "tags": [
+          "Account - Private"
+        ],
+        "operationId": "accountFilters",
+        "summary": "List all mail filters and custom folders",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthenticatedActionRequest"
+              },
+              "example": {
+                "service": "account",
+                "action": "filters",
+                "token": "<JWT>"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Lists of `filters` and `folders`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountFiltersResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#account/addresses": {
+      "post": {
+        "tags": [
+          "Account - Private"
+        ],
+        "operationId": "accountAddresses",
+        "summary": "List all additional alias addresses linked to this account",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthenticatedActionRequest"
+              },
+              "example": {
+                "service": "account",
+                "action": "addresses",
+                "token": "<JWT>"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "List of alias user rows in `addresses`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountAddressesResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#account/questions": {
+      "post": {
+        "tags": [
+          "Account - Private"
+        ],
+        "operationId": "accountQuestions",
+        "summary": "List support tickets / questions",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthenticatedActionRequest"
+              },
+              "example": {
+                "service": "account",
+                "action": "questions",
+                "token": "<JWT>"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "List of support questions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountQuestionsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#account/feedback-attachments": {
+      "post": {
+        "tags": [
+          "Account - Private"
+        ],
+        "operationId": "accountFeedbackAttachments",
+        "summary": "Download support ticket attachments as Base64 ZIP",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IdActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Base64-encoded ZIP in `data`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedbackAttachmentsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#account/feedback-action": {
+      "post": {
+        "tags": [
+          "Account - Private"
+        ],
+        "operationId": "accountFeedbackAction",
+        "summary": "Mark support ticket as unread or delete it",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FeedbackActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#mail/default": {
+      "post": {
+        "tags": [
+          "Mail"
+        ],
+        "operationId": "mailDefault",
+        "summary": "List emails in a system folder, custom folder, custom tag, or search query",
+        "description": "Fetches paginated emails (50 per page). Supported `params` patterns:\n- System box: `params: {\"param_1\": \"inbox\" | \"sent\" | \"important\" | \"draft\" | \"spam\" | \"trash\"}`\n- Custom folder: `params: {\"param_1\": \"folders\", \"param_2\": \"<folderId>\"}`\n- Custom tag: `params: {\"param_1\": \"tags\", \"param_2\": \"<tagId>\"}`\n- Unread / unsorted filter: `params: {\"param_1\": \"inbox\", \"param_2\": \"filter\", \"param_3\": \"unread\" | \"unsorted\"}`\n- Polling optimization: If `last_mail_id` matches the newest email ID on the server, returns `{\"nothing_changed\": true}`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailDefaultRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "List of emails, folders, tags, and total count, or `nothing_changed: true`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailDefaultResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#mail/view": {
+      "post": {
+        "tags": [
+          "Mail"
+        ],
+        "operationId": "mailView",
+        "summary": "Get email metadata, headers, body fallback, and attachments",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailViewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Email details inside `data`, or `status: 0, message: \"error\"` if not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailViewResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#mail/draft": {
+      "post": {
+        "tags": [
+          "Mail"
+        ],
+        "operationId": "mailDraft",
+        "summary": "Get saved draft details for editing",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailViewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Draft details in `data` (`id`, `to`, `subject`, `message`, `attachments`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailDraftResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#mail/reply": {
+      "post": {
+        "tags": [
+          "Mail"
+        ],
+        "operationId": "mailReply",
+        "summary": "Get reply prefill metadata (`from_email`, `subject`) for an email",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailReplyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Reply metadata (`from_email`, `subject`) in `data`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailReplyResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Cloudflare 502 if `mail_id` does not exist."
+          }
+        }
+      }
+    },
+    "/request#mail/message-new": {
+      "post": {
+        "tags": [
+          "Mail"
+        ],
+        "operationId": "mailMessageNew",
+        "summary": "Send a new email or save a draft",
+        "description": "When `draft: true`, saves the message to drafts. Otherwise sends the email to comma-separated recipients in `data.users`. If `draft_id` is provided, deletes/updates the corresponding draft upon sending. **Important**: If the user account has `sent_access == 0` (default for new accounts), returns `status: 0, message: \"sent_denied\"`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailMessageNewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1` on success, or `status: 0, message: \"sent_denied\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                },
+                "examples": {
+                  "success": {
+                    "value": {
+                      "status": 1,
+                      "message": "success",
+                      "service": "mail",
+                      "action": "message-new",
+                      "security": "private"
+                    }
+                  },
+                  "sent_denied": {
+                    "value": {
+                      "status": 0,
+                      "message": "sent_denied",
+                      "service": "mail",
+                      "action": "message-new",
+                      "security": "private"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#mail/reply-confirm": {
+      "post": {
+        "tags": [
+          "Mail"
+        ],
+        "operationId": "mailReplyConfirm",
+        "summary": "Send a reply to an existing email",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailReplyConfirmRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1` on success, or `status: 0, message: \"sent_denied\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Cloudflare 502 if `mail_id` does not exist."
+          }
+        }
+      }
+    },
+    "/request#mail/mail-action": {
+      "post": {
+        "tags": [
+          "Mail"
+        ],
+        "operationId": "mailAction",
+        "summary": "Perform an action on one or more emails (read, delete, important, move-to-folder, move-to-tag, violation, block)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1, message: \"done\" | \"success\"` or `status: 0, message: \"mail not found\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Cloudflare 502 if `id` does not exist for `important`, `read`, `move-to-tag`, `move-to-folder`, or `violation`."
+          }
+        }
+      }
+    },
+    "/request#mail/read-all": {
+      "post": {
+        "tags": [
+          "Mail"
+        ],
+        "operationId": "mailReadAll",
+        "summary": "Mark all emails in the user's mailbox as read",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthenticatedActionRequest"
+              },
+              "example": {
+                "service": "mail",
+                "action": "read-all",
+                "token": "<JWT>"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1, message: \"success\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#mail/folder-new": {
+      "post": {
+        "tags": [
+          "Mail"
+        ],
+        "operationId": "mailFolderNew",
+        "summary": "Create a new custom folder",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailFolderNewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1, message: \"success\"` or `status: 0, message: \"invalid data\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#mail/folder-edit": {
+      "post": {
+        "tags": [
+          "Mail"
+        ],
+        "operationId": "mailFolderEdit",
+        "summary": "Edit an existing custom folder and its auto-sort rules (`from`, `contains`)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailFolderEditRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1, message: \"success\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#mail/folder-delete": {
+      "post": {
+        "tags": [
+          "Mail"
+        ],
+        "operationId": "mailFolderDelete",
+        "summary": "Delete a custom folder by ID",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IdActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1, message: \"success\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#mail/tag-new": {
+      "post": {
+        "tags": [
+          "Mail"
+        ],
+        "operationId": "mailTagNew",
+        "summary": "Create a new custom tag (`color` is 6-char hex without `#`, e.g. `\"ADACF1\"`)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailTagNewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1, message: \"success\"` or `status: 0, message: \"invalid data\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#mail/tag-edit": {
+      "post": {
+        "tags": [
+          "Mail"
+        ],
+        "operationId": "mailTagEdit",
+        "summary": "Edit an existing custom tag (`name`, `color`, `from`, `contains`)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailTagEditRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1, message: \"success\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#mail/tag-delete": {
+      "post": {
+        "tags": [
+          "Mail"
+        ],
+        "operationId": "mailTagDelete",
+        "summary": "Delete a custom tag by ID",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IdActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1, message: \"success\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#mail/filter-new": {
+      "post": {
+        "tags": [
+          "Mail"
+        ],
+        "operationId": "mailFilterNew",
+        "summary": "Create a new incoming mail filter (`action: \"delete\" | \"read\" | \"move\"`)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailFilterNewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1, message: \"success\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#mail/filter-delete": {
+      "post": {
+        "tags": [
+          "Mail"
+        ],
+        "operationId": "mailFilterDelete",
+        "summary": "Delete a mail filter by ID",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IdActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1, message: \"success\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#mail/address-delete": {
+      "post": {
+        "tags": [
+          "Mail"
+        ],
+        "operationId": "mailAddressDelete",
+        "summary": "Delete an additional alias email address by ID",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IdActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1, message: \"success\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#admin/feedback-new": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "adminFeedbackNew",
+        "summary": "Submit a support ticket (`question`, `bug`, `payment`)",
+        "description": "Submits a support request from `#popup__support`. Note: on the live backend, `service: \"admin\"` is gated by admin group (`group >= 2`), so non-admin users receive `{service: \"admin\", action: \"feedback-new\", security: \"private\"}` without `status: 1`, and primary support is handled via Telegram `https://t.me/m/cvuQusUtYzZk`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminFeedbackNewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1` for privileged accounts, or `{service: \"admin\", action: \"feedback-new\", security: \"private\"}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mail/{token}/{mailId}": {
+      "get": {
+        "tags": [
+          "CDN"
+        ],
+        "operationId": "cdnGetMailHtml",
+        "summary": "Fetch raw HTML body of an email from CDN (`https://cdn.xyecoc.com`)",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "User JWT token"
+          },
+          {
+            "name": "mailId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Email ID"
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional query token parameter"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Raw HTML string of the email body, or literal string `\"404\"` if not found.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mail/legacy/{mailId}": {
+      "get": {
+        "tags": [
+          "CDN"
+        ],
+        "operationId": "cdnGetMailHtmlLegacy",
+        "summary": "Legacy fallback to fetch raw HTML body of an email from CDN",
+        "parameters": [
+          {
+            "name": "mailId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Raw HTML string of the email body, or literal string `\"404\"` if not found.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/data/attachments/mails/{date}/{attachmentId}.{extension}": {
+      "get": {
+        "tags": [
+          "CDN"
+        ],
+        "operationId": "cdnDownloadAttachment",
+        "summary": "Download an email attachment file from CDN",
+        "description": "Downloads an attachment. `date` is `attachment.created_at.split('T')[0]` (`YYYY-MM-DD`). Requires `?token=<JWT>` query parameter.",
+        "parameters": [
+          {
+            "name": "date",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "example": "2026-10-17"
+            }
+          },
+          {
+            "name": "attachmentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "extension",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "example": "pdf"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Binary attachment stream."
+          }
+        }
+      }
+    },
+    "/request#mail/mail-remove": {
+      "post": {
+        "tags": [
+          "Mail",
+          "Admin"
+        ],
+        "operationId": "mailRemoveUser",
+        "summary": "Admin action: permanently remove a user mailbox from database",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IdActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1` for admin, or silent private envelope for non-admin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#mail/sent-access-allow": {
+      "post": {
+        "tags": [
+          "Mail",
+          "Admin"
+        ],
+        "operationId": "mailSentAccessAllow",
+        "summary": "Admin action: grant email sending permission (`sent_access = 1`) to a user",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IdActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1` for admin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#mail/sent-access-deny": {
+      "post": {
+        "tags": [
+          "Mail",
+          "Admin"
+        ],
+        "operationId": "mailSentAccessDeny",
+        "summary": "Admin action: revoke email sending permission (`sent_access = 0`) from a user",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IdActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1` for admin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request#admin/default": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "adminDefault",
+        "summary": "Admin dashboard overview (user count, storage used/total, feedback list)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthenticatedActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Admin dashboard stats (`users`, `storage_used`, `storage_total`, `feedback`)."
+          }
+        }
+      }
+    },
+    "/request#admin/team": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "adminTeam",
+        "summary": "Admin team & blacklist overview (`teams`, `blacklist`, `users`, `storage_used`, `storage_total`)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthenticatedActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Admin team list and blacklist."
+          }
+        }
+      }
+    },
+    "/request#admin/team-search": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "adminTeamSearch",
+        "summary": "Search users for team/permission management (`search` string at root)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "service",
+                  "action",
+                  "token",
+                  "search"
+                ],
+                "properties": {
+                  "service": {
+                    "type": "string",
+                    "const": "admin"
+                  },
+                  "action": {
+                    "type": "string",
+                    "const": "team-search"
+                  },
+                  "token": {
+                    "type": "string"
+                  },
+                  "search": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Returns `teams` array of matching user rows."
+          }
+        }
+      }
+    },
+    "/request#admin/team-new": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "adminTeamNew",
+        "summary": "Assign admin group (`2` = junior support, `3` = senior support, `4` = superadmin) to a user email",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "service",
+                  "action",
+                  "token",
+                  "data"
+                ],
+                "properties": {
+                  "service": {
+                    "type": "string",
+                    "const": "admin"
+                  },
+                  "action": {
+                    "type": "string",
+                    "const": "team-new"
+                  },
+                  "token": {
+                    "type": "string"
+                  },
+                  "data": {
+                    "type": "object",
+                    "required": [
+                      "email",
+                      "group"
+                    ],
+                    "properties": {
+                      "email": {
+                        "type": "string"
+                      },
+                      "group": {
+                        "type": "integer",
+                        "enum": [
+                          1,
+                          2,
+                          3,
+                          4
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1`."
+          }
+        }
+      }
+    },
+    "/request#admin/team-edit": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "adminTeamEdit",
+        "summary": "Modify or revoke (`group: 1`) admin role for a user email",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "service",
+                  "action",
+                  "token",
+                  "data"
+                ],
+                "properties": {
+                  "service": {
+                    "type": "string",
+                    "const": "admin"
+                  },
+                  "action": {
+                    "type": "string",
+                    "const": "team-edit"
+                  },
+                  "token": {
+                    "type": "string"
+                  },
+                  "data": {
+                    "type": "object",
+                    "required": [
+                      "email",
+                      "group"
+                    ],
+                    "properties": {
+                      "email": {
+                        "type": "string"
+                      },
+                      "group": {
+                        "type": "integer",
+                        "enum": [
+                          1,
+                          2,
+                          3,
+                          4
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1`."
+          }
+        }
+      }
+    },
+    "/request#admin/2fa-remove": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "admin2faRemove",
+        "summary": "Force-disable 2FA on a user account by user ID",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IdActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1`."
+          }
+        }
+      }
+    },
+    "/request#admin/users-search": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "adminUsersSearch",
+        "summary": "Search users by storage consumption or query (`data: {search, type}`)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "service",
+                  "action",
+                  "token",
+                  "data"
+                ],
+                "properties": {
+                  "service": {
+                    "type": "string",
+                    "const": "admin"
+                  },
+                  "action": {
+                    "type": "string",
+                    "const": "users-search"
+                  },
+                  "token": {
+                    "type": "string"
+                  },
+                  "data": {
+                    "type": "object",
+                    "properties": {
+                      "search": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Returns `users` array."
+          }
+        }
+      }
+    },
+    "/request#admin/cleanup-storage": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "adminCleanupStorage",
+        "summary": "Clean up storage for a specific user ID (`data: {id}`)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IdActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1`."
+          }
+        }
+      }
+    },
+    "/request#admin/pay-notify": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "adminPayNotify",
+        "summary": "Toggle payment required notification (`need_to_pay`) for a user ID (`data: {id}`)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IdActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1`."
+          }
+        }
+      }
+    },
+    "/request#admin/black-list": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "adminBlackList",
+        "summary": "Add or remove words/emails in the global blacklist (`data: {words, action: 'add' | 'remove'}`)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "service",
+                  "action",
+                  "token",
+                  "data"
+                ],
+                "properties": {
+                  "service": {
+                    "type": "string",
+                    "const": "admin"
+                  },
+                  "action": {
+                    "type": "string",
+                    "const": "black-list"
+                  },
+                  "token": {
+                    "type": "string"
+                  },
+                  "data": {
+                    "type": "object",
+                    "required": [
+                      "words",
+                      "action"
+                    ],
+                    "properties": {
+                      "words": {
+                        "type": "string"
+                      },
+                      "action": {
+                        "type": "string",
+                        "enum": [
+                          "add",
+                          "remove"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1`."
+          }
+        }
+      }
+    },
+    "/request#admin/black-list-get": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "adminBlackListGet",
+        "summary": "Get all blacklisted words/emails (`data: {type}`)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthenticatedActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Returns `blacklist` array."
+          }
+        }
+      }
+    },
+    "/request#admin/feedback-search": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "adminFeedbackSearch",
+        "summary": "Search support tickets (`data: {search, type}`)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthenticatedActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Returns `feedback` array."
+          }
+        }
+      }
+    },
+    "/request#admin/login-allow": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "adminLoginAllow",
+        "summary": "Allow registration of a short (< 10 chars) or reserved email (`data: {email, action: 'add'}`)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "service",
+                  "action",
+                  "token",
+                  "data"
+                ],
+                "properties": {
+                  "service": {
+                    "type": "string",
+                    "const": "admin"
+                  },
+                  "action": {
+                    "type": "string",
+                    "const": "login-allow"
+                  },
+                  "token": {
+                    "type": "string"
+                  },
+                  "data": {
+                    "type": "object",
+                    "required": [
+                      "email",
+                      "action"
+                    ],
+                    "properties": {
+                      "email": {
+                        "type": "string"
+                      },
+                      "action": {
+                        "type": "string",
+                        "const": "add"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1`."
+          }
+        }
+      }
+    },
+    "/request#admin/sidebar-gif-upload": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "adminSidebarGifUpload",
+        "summary": "Upload promotional sidebar GIF (`data: {content: 'data:image/gif;base64,...'}`)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthenticatedActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1` or `error`."
+          }
+        }
+      }
+    },
+    "/request#admin/sidebar-gif-remove": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "adminSidebarGifRemove",
+        "summary": "Remove promotional sidebar GIF",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthenticatedActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`status: 1` or `error`."
+          }
+        }
+      }
+    },
+    "/socket.io/": {
+      "get": {
+        "tags": [
+          "RPC"
+        ],
+        "operationId": "socketIoHandshake",
+        "summary": "Socket.IO v4.1.2 WebSocket / HTTP Long-Polling Endpoint (`wss://api.xyecoc.com/socket.io/?EIO=4&transport=websocket`)",
+        "description": "Bidirectional Socket.IO v4 event channel. Client emits `'request'` with `RpcRequestEnvelope`; server responds with `'response'` containing `RpcResponseEnvelope`.",
+        "parameters": [
+          {
+            "name": "EIO",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "const": 4
+            }
+          },
+          {
+            "name": "transport",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "polling",
+                "websocket"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "WebSocket Upgrade for real-time `'request'` / `'response'` events."
+          },
+          "200": {
+            "description": "Engine.IO polling handshake packet."
+          }
+        }
+      }
+    },
+    "/img/sidebar.gif": {
+      "get": {
+        "tags": [
+          "CDN"
+        ],
+        "operationId": "getSidebarGif",
+        "summary": "Optional promotional GIF displayed in the sidebar (`https://xyecoc.com/img/sidebar.gif?t={timestamp}`)",
+        "responses": {
+          "200": {
+            "description": "GIF image bytes."
+          },
+          "404": {
+            "description": "No sidebar GIF configured."
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "jwtTokenInBody": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "token",
+        "description": "JWT token passed either in JSON request body field `\"token\"` or `Cookie: token=<JWT>`."
+      }
+    },
+    "schemas": {
+      "RpcRequestEnvelope": {
+        "type": "object",
+        "required": [
+          "service",
+          "action"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "enum": [
+              "account",
+              "mail",
+              "admin"
+            ],
+            "description": "Target backend service."
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "authorization",
+              "check-mailbox",
+              "register",
+              "refresh-token",
+              "forgot-password",
+              "profile",
+              "update-profile",
+              "security",
+              "password-check",
+              "update-password",
+              "2fa-qr",
+              "2fa-update",
+              "2fa-check",
+              "reserve-email",
+              "delete",
+              "folders_tags",
+              "filters",
+              "addresses",
+              "questions",
+              "feedback-attachments",
+              "feedback-action",
+              "default",
+              "view",
+              "draft",
+              "reply",
+              "message-new",
+              "reply-confirm",
+              "mail-action",
+              "read-all",
+              "folder-new",
+              "folder-edit",
+              "folder-delete",
+              "tag-new",
+              "tag-edit",
+              "tag-delete",
+              "filter-new",
+              "filter-delete",
+              "address-delete",
+              "mail-remove",
+              "sent-access-allow",
+              "sent-access-deny",
+              "feedback-new",
+              "team",
+              "team-search",
+              "team-new",
+              "team-edit",
+              "2fa-remove",
+              "users-search",
+              "cleanup-storage",
+              "pay-notify",
+              "black-list",
+              "black-list-get",
+              "feedback-search",
+              "login-allow",
+              "sidebar-gif-upload",
+              "sidebar-gif-remove"
+            ],
+            "description": "Action name within the service."
+          },
+          "token": {
+            "type": "string",
+            "description": "JWT token required for all `security: \"private\"` actions."
+          },
+          "currentLang": {
+            "type": "string",
+            "enum": [
+              "ru",
+              "en"
+            ],
+            "default": "ru"
+          },
+          "page_id": {
+            "type": "string",
+            "description": "Optional current frontend pathname (e.g. `\"/inbox/\"`)."
+          },
+          "page": {
+            "type": "integer",
+            "description": "1-based page number for `mail/default`."
+          },
+          "last_mail_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Last seen top email ID for `mail/default` polling optimization."
+          },
+          "search_text": {
+            "type": "string",
+            "description": "Search query for `mail/default`."
+          },
+          "draft": {
+            "type": "boolean",
+            "description": "Set to `true` on `mail/message-new` to save as draft instead of sending."
+          },
+          "draft_id": {
+            "type": [
+              "string",
+              "integer",
+              "null"
+            ],
+            "description": "Draft ID being edited/sent in `mail/message-new` or `mail/reply-confirm`."
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Routing parameters (`param_1`, `param_2`, `param_3`, `mail_id`)."
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Action-specific payload."
+          }
+        }
+      },
+      "RpcResponseEnvelope": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "integer",
+            "enum": [
+              0,
+              1,
+              2
+            ],
+            "description": "`1` = success, `0` = error (EXCEPT on `account/profile` and `account/security` where `status: 0` is `users.status`), `2` = 2FA required."
+          },
+          "message": {
+            "type": "string",
+            "description": "Server status/error message (e.g. `\"success\"`, `\"done\"`, `\"authenticate error\"`, `\"expired\"`, `\"invalid token\"`, `\"invalid data\"`, `\"email exists\"`, `\"email not exists\"`, `\"Пароли не совпадают\"`, `\"passwords not match\"`, `\"code not match\"`, `\"max users\"`, `\"sent_denied\"`, `\"mail not found\"`, `\"error\"`)."
+          },
+          "error": {
+            "type": "string",
+            "enum": [
+              "service_not_allowed",
+              "authentication_required"
+            ],
+            "description": "Top-level dispatcher error when `service` is invalid or `token` is missing."
+          },
+          "service": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "security": {
+            "type": "string",
+            "enum": [
+              "public",
+              "private"
+            ]
+          },
+          "data": {
+            "description": "Action response payload (object, string, or array)."
+          }
+        }
+      },
+      "StandardStatusResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "security": {
+            "type": "string",
+            "enum": [
+              "public",
+              "private"
+            ]
+          }
+        }
+      },
+      "AuthenticatedActionRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "token"
+        ],
+        "properties": {
+          "service": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          }
+        }
+      },
+      "IdActionRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "token",
+          "data"
+        ],
+        "properties": {
+          "service": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "type": [
+                  "integer",
+                  "string"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "AccountAuthorizationRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "data"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "account"
+          },
+          "action": {
+            "type": "string",
+            "const": "authorization"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "email",
+              "password"
+            ],
+            "properties": {
+              "email": {
+                "type": "string",
+                "description": "Username (e.g. `apitest20261017a`) or full email (`apitest20261017a@xyecoc.com`)."
+              },
+              "password": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "AccountAuthorizationResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "integer",
+            "enum": [
+              0,
+              1,
+              2
+            ]
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "token": {
+                "type": "string",
+                "description": "HS256 JWT token valid for 7 days (`id`, `email`, `iat`, `exp`)."
+              }
+            }
+          },
+          "message": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "security": {
+            "type": "string"
+          }
+        }
+      },
+      "AccountCheckMailboxRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "data"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "account"
+          },
+          "action": {
+            "type": "string",
+            "const": "check-mailbox"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "email"
+            ],
+            "properties": {
+              "email": {
+                "type": "string",
+                "description": "Local part of email without `@xyecoc.com` (min 10 Latin chars/digits)."
+              }
+            }
+          }
+        }
+      },
+      "AccountRegisterRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "data"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "account"
+          },
+          "action": {
+            "type": "string",
+            "const": "register"
+          },
+          "token": {
+            "type": "string",
+            "description": "Required only when `data.additional == true`."
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "email",
+              "password",
+              "password_repeat"
+            ],
+            "properties": {
+              "email": {
+                "type": "string",
+                "description": "Local username without `@xyecoc.com`."
+              },
+              "password": {
+                "type": "string",
+                "description": "Password (>= 8 chars, digits + lowercase), or `\"n/a\"` when `additional: true`."
+              },
+              "password_repeat": {
+                "type": "string"
+              },
+              "additional": {
+                "type": "boolean",
+                "description": "Set to `true` to create an alias address under the authenticated account."
+              }
+            }
+          }
+        }
+      },
+      "AccountRefreshTokenRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "data"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "account"
+          },
+          "action": {
+            "type": "string",
+            "const": "refresh-token"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "token"
+            ],
+            "properties": {
+              "token": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "AccountForgotPasswordRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "data"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "account"
+          },
+          "action": {
+            "type": "string",
+            "const": "forgot-password"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "email",
+              "reserve_email",
+              "forgot_support"
+            ],
+            "properties": {
+              "email": {
+                "type": "string"
+              },
+              "reserve_email": {
+                "type": "boolean"
+              },
+              "forgot_support": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
+      "Account2faCheckRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "data"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "account"
+          },
+          "action": {
+            "type": "string",
+            "const": "2fa-check"
+          },
+          "token": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "email",
+              "password",
+              "secret",
+              "code"
+            ],
+            "properties": {
+              "email": {
+                "type": "string"
+              },
+              "password": {
+                "type": "string"
+              },
+              "secret": {
+                "type": "string",
+                "default": "n/a"
+              },
+              "code": {
+                "type": "string"
+              },
+              "remove_auth": {
+                "type": "boolean",
+                "description": "When `true`, disables 2FA upon successful code verification."
+              }
+            }
+          }
+        }
+      },
+      "UserProfileResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "email"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "email": {
+            "type": "string"
+          },
+          "first_name": {
+            "type": "string"
+          },
+          "last_name": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "integer",
+            "description": "`users.status` column (`0` = active user). Not an RPC error!"
+          },
+          "avatar": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "storage_used": {
+            "type": "number",
+            "description": "Used storage in KB (website divides by `1050000` for GB)."
+          },
+          "storage_total": {
+            "type": "number",
+            "default": 1050000
+          },
+          "signature": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "signature_reply": {
+            "type": "boolean"
+          },
+          "signature_new": {
+            "type": "boolean"
+          },
+          "two_factor": {
+            "type": [
+              "string",
+              "boolean",
+              "null"
+            ],
+            "description": "TOTP secret string if 2FA enabled, or `null`."
+          },
+          "reserve_email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "deleted_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_ip": {
+            "type": "string"
+          },
+          "last_logged_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "group": {
+            "type": "integer",
+            "description": "`1` = regular user, `2` = junior support, `3` = senior support, `4` = superadmin."
+          },
+          "sent_emails": {
+            "type": "string"
+          },
+          "need_to_pay": {
+            "type": "boolean"
+          },
+          "paid": {
+            "type": "boolean"
+          },
+          "recovery_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sent_access": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ],
+            "description": "`0` = sending disabled (`sent_denied`), `1` = sending allowed."
+          },
+          "refresh_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "service": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "security": {
+            "type": "string",
+            "const": "private"
+          }
+        }
+      },
+      "AccountUpdateProfileRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "token",
+          "data"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "account"
+          },
+          "action": {
+            "type": "string",
+            "const": "update-profile"
+          },
+          "token": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "first_name",
+              "last_name",
+              "signature",
+              "signature_reply",
+              "signature_new"
+            ],
+            "properties": {
+              "first_name": {
+                "type": "string"
+              },
+              "last_name": {
+                "type": "string"
+              },
+              "signature": {
+                "type": "string"
+              },
+              "signature_reply": {
+                "type": "boolean"
+              },
+              "signature_new": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
+      "AccountPasswordRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "token",
+          "data"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "account"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "password-check",
+              "2fa-qr",
+              "delete"
+            ]
+          },
+          "token": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "password"
+            ],
+            "properties": {
+              "password": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "AccountUpdatePasswordRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "token",
+          "data"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "account"
+          },
+          "action": {
+            "type": "string",
+            "const": "update-password"
+          },
+          "token": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "password",
+              "password_new",
+              "password_new_repeat"
+            ],
+            "properties": {
+              "password": {
+                "type": "string"
+              },
+              "password_new": {
+                "type": "string"
+              },
+              "password_new_repeat": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "Account2faQrResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ]
+          },
+          "qr": {
+            "type": "string",
+            "description": "`otpauth://totp/...` URI"
+          },
+          "qr_image": {
+            "type": "string",
+            "description": "`data:image/png;base64,...` QR image"
+          },
+          "secret": {
+            "type": "string",
+            "description": "Base32 TOTP secret"
+          },
+          "message": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "security": {
+            "type": "string"
+          }
+        }
+      },
+      "Account2faUpdateRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "token",
+          "data"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "account"
+          },
+          "action": {
+            "type": "string",
+            "const": "2fa-update"
+          },
+          "token": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "password",
+              "secret",
+              "code"
+            ],
+            "properties": {
+              "password": {
+                "type": "string"
+              },
+              "secret": {
+                "type": "string"
+              },
+              "code": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "AccountReserveEmailRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "token",
+          "data"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "account"
+          },
+          "action": {
+            "type": "string",
+            "const": "reserve-email"
+          },
+          "token": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "password",
+              "email"
+            ],
+            "properties": {
+              "password": {
+                "type": "string"
+              },
+              "email": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "FolderItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "user_id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "contains": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "TagItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "user_id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string",
+            "description": "6-character hex color without `#`, e.g. `\"ADACF1\"` or `\"EE7D7D\"`."
+          },
+          "from": {
+            "type": "string"
+          },
+          "contains": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "FilterItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "user_id": {
+            "type": "integer"
+          },
+          "from": {
+            "type": "string"
+          },
+          "contains": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "move",
+              "read",
+              "delete"
+            ]
+          },
+          "folder": {
+            "type": "string",
+            "description": "Target custom folder ID as string."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AccountFoldersTagsResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "integer"
+          },
+          "folders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FolderItem"
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TagItem"
+            }
+          },
+          "service": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "security": {
+            "type": "string"
+          }
+        }
+      },
+      "AccountFiltersResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "integer"
+          },
+          "folders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FolderItem"
+            }
+          },
+          "filters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FilterItem"
+            }
+          },
+          "service": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "security": {
+            "type": "string"
+          }
+        }
+      },
+      "AccountAddressesResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "integer"
+          },
+          "addresses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UserProfileResponse"
+            }
+          },
+          "service": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "security": {
+            "type": "string"
+          }
+        }
+      },
+      "QuestionItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "user_id": {
+            "type": "integer"
+          },
+          "user_name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "question",
+              "bug",
+              "payment"
+            ]
+          },
+          "subject": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "support": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "is_read": {
+            "type": "boolean"
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AccountQuestionsResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "integer"
+          },
+          "questions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuestionItem"
+            }
+          },
+          "service": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "security": {
+            "type": "string"
+          }
+        }
+      },
+      "FeedbackAttachmentsResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "integer"
+          },
+          "data": {
+            "type": "string",
+            "description": "Base64-encoded ZIP archive of ticket attachments."
+          }
+        }
+      },
+      "FeedbackActionRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "token",
+          "data"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "account"
+          },
+          "action": {
+            "type": "string",
+            "const": "feedback-action"
+          },
+          "token": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "id",
+              "action"
+            ],
+            "properties": {
+              "id": {
+                "type": [
+                  "integer",
+                  "string"
+                ]
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "unread",
+                  "delete"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "MailDefaultRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "token",
+          "params"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "mail"
+          },
+          "action": {
+            "type": "string",
+            "const": "default"
+          },
+          "token": {
+            "type": "string"
+          },
+          "currentLang": {
+            "type": "string",
+            "default": "ru"
+          },
+          "page": {
+            "type": "integer",
+            "default": 1
+          },
+          "last_mail_id": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "search_text": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object",
+            "required": [
+              "param_1"
+            ],
+            "properties": {
+              "param_1": {
+                "type": "string",
+                "enum": [
+                  "inbox",
+                  "sent",
+                  "important",
+                  "draft",
+                  "spam",
+                  "trash",
+                  "folders",
+                  "tags"
+                ],
+                "description": "System box name, or `\"folders\"` / `\"tags\"` when querying a custom folder or tag."
+              },
+              "param_2": {
+                "type": "string",
+                "description": "Custom folder ID (when `param_1 == \"folders\"`), custom tag ID (when `param_1 == \"tags\"`), or `\"filter\"` (when `param_1 == \"inbox\"`)."
+              },
+              "param_3": {
+                "type": "string",
+                "enum": [
+                  "unread",
+                  "unsorted"
+                ],
+                "description": "Filter type when `param_1 == \"inbox\"` and `param_2 == \"filter\"`."
+              }
+            }
+          }
+        }
+      },
+      "MailItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "from": {
+            "type": "string"
+          },
+          "from_email": {
+            "type": "string"
+          },
+          "from_name": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "short_message": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "is_read": {
+            "type": "boolean"
+          },
+          "important": {
+            "type": "boolean"
+          },
+          "tag_id": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "folder_id": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "MailDefaultResponse": {
+        "type": "object",
+        "properties": {
+          "nothing_changed": {
+            "type": "boolean",
+            "description": "Returned when `last_mail_id` matches the latest mail on the server."
+          },
+          "mails": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailItem"
+            }
+          },
+          "folders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FolderItem"
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TagItem"
+            }
+          },
+          "total": {
+            "type": "object",
+            "properties": {
+              "count": {
+                "type": [
+                  "string",
+                  "integer"
+                ]
+              }
+            }
+          },
+          "last_mail_id": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "params": {
+            "type": "object"
+          },
+          "service": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "security": {
+            "type": "string"
+          }
+        }
+      },
+      "MailViewRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "token",
+          "params"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "mail"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "view",
+              "draft"
+            ]
+          },
+          "token": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object",
+            "required": [
+              "mail_id"
+            ],
+            "properties": {
+              "mail_id": {
+                "type": [
+                  "string",
+                  "integer"
+                ]
+              },
+              "param_1": {
+                "type": [
+                  "string",
+                  "integer"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "MailAttachmentItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "file_name": {
+            "type": "string"
+          },
+          "file_size": {
+            "type": "integer",
+            "description": "File size in bytes."
+          },
+          "extension": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "content": {
+            "type": "string",
+            "description": "Base64 content (present in `mail/draft`)."
+          }
+        }
+      },
+      "MailViewResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "subject": {
+                "type": "string"
+              },
+              "from_name": {
+                "type": "string"
+              },
+              "from_email": {
+                "type": "string"
+              },
+              "to": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "message": {
+                "type": "string"
+              },
+              "attachments": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/MailAttachmentItem"
+                }
+              }
+            }
+          },
+          "service": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "security": {
+            "type": "string"
+          }
+        }
+      },
+      "MailDraftResponse": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "to": {
+                "type": "string"
+              },
+              "subject": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "attachments": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/MailAttachmentItem"
+                }
+              }
+            }
+          },
+          "service": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "security": {
+            "type": "string"
+          }
+        }
+      },
+      "MailReplyRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "token",
+          "params"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "mail"
+          },
+          "action": {
+            "type": "string",
+            "const": "reply"
+          },
+          "token": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object",
+            "required": [
+              "mail_id"
+            ],
+            "properties": {
+              "mail_id": {
+                "type": [
+                  "string",
+                  "integer"
+                ]
+              },
+              "param_1": {
+                "type": "string",
+                "const": "reply"
+              },
+              "param_2": {
+                "type": [
+                  "string",
+                  "integer"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "MailReplyResponse": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "from_email": {
+                "type": "string"
+              },
+              "subject": {
+                "type": "string"
+              }
+            }
+          },
+          "service": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "security": {
+            "type": "string"
+          }
+        }
+      },
+      "MailMessageNewRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "token",
+          "data"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "mail"
+          },
+          "action": {
+            "type": "string",
+            "const": "message-new"
+          },
+          "token": {
+            "type": "string"
+          },
+          "draft": {
+            "type": "boolean"
+          },
+          "draft_id": {
+            "type": [
+              "string",
+              "integer",
+              "null"
+            ]
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "subject",
+              "message",
+              "users",
+              "attaches"
+            ],
+            "properties": {
+              "subject": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string",
+                "description": "HTML body (minimum 8 chars if no attachments)."
+              },
+              "users": {
+                "type": "string",
+                "description": "Comma-separated recipient email addresses."
+              },
+              "attaches": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "filename",
+                    "content"
+                  ],
+                  "properties": {
+                    "filename": {
+                      "type": "string"
+                    },
+                    "content": {
+                      "type": "string",
+                      "description": "Base64-encoded file content without `data:...;base64,` prefix."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "MailReplyConfirmRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "token",
+          "data"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "mail"
+          },
+          "action": {
+            "type": "string",
+            "const": "reply-confirm"
+          },
+          "token": {
+            "type": "string"
+          },
+          "draft_id": {
+            "type": [
+              "string",
+              "integer",
+              "null"
+            ]
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "mail_id",
+              "message",
+              "attaches"
+            ],
+            "properties": {
+              "mail_id": {
+                "type": [
+                  "string",
+                  "integer"
+                ]
+              },
+              "message": {
+                "type": "string"
+              },
+              "attaches": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "filename",
+                    "content"
+                  ],
+                  "properties": {
+                    "filename": {
+                      "type": "string"
+                    },
+                    "content": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "MailActionRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "token",
+          "data"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "mail"
+          },
+          "action": {
+            "type": "string",
+            "const": "mail-action"
+          },
+          "token": {
+            "type": "string"
+          },
+          "page_id": {
+            "type": "string",
+            "default": "/inbox/"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "id",
+              "action"
+            ],
+            "properties": {
+              "id": {
+                "type": [
+                  "string",
+                  "integer"
+                ],
+                "description": "Single mail ID or comma-separated list of mail IDs (`\"12,15,19\"`)."
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "read",
+                  "delete",
+                  "important",
+                  "violation",
+                  "block",
+                  "move-to-tag",
+                  "move-to-folder"
+                ]
+              },
+              "value": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "`null` for `read`/`delete`/`important`/`block`; `\"spam\" | \"violation_1\" | \"violation_2\"` for `violation`; tag ID for `move-to-tag`; folder ID for `move-to-folder`."
+              }
+            }
+          }
+        }
+      },
+      "MailFolderNewRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "token",
+          "data"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "mail"
+          },
+          "action": {
+            "type": "string",
+            "const": "folder-new"
+          },
+          "token": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      },
+      "MailFolderEditRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "token",
+          "data"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "mail"
+          },
+          "action": {
+            "type": "string",
+            "const": "folder-edit"
+          },
+          "token": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "id",
+              "name"
+            ],
+            "properties": {
+              "id": {
+                "type": [
+                  "integer",
+                  "string"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "from": {
+                "type": "string"
+              },
+              "contains": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "MailTagNewRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "token",
+          "data"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "mail"
+          },
+          "action": {
+            "type": "string",
+            "const": "tag-new"
+          },
+          "token": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "name",
+              "color"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "color": {
+                "type": "string",
+                "description": "6-character hex color without `#` (`ADACF1`, `D2ACF1`, `F1ACAC`, `EE7D7D`, `EEB37D`, `E3EE7D`, `B5EE7D`, `7DEEA3`, `7DEEE7`, `7DB8EE`, `867DEE`, `C97DEE`, `EE7DDB`, `EE7D9F`, `5AE95A`, `19C248`)."
+              }
+            }
+          }
+        }
+      },
+      "MailTagEditRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "token",
+          "data"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "mail"
+          },
+          "action": {
+            "type": "string",
+            "const": "tag-edit"
+          },
+          "token": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "color"
+            ],
+            "properties": {
+              "id": {
+                "type": [
+                  "integer",
+                  "string"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "color": {
+                "type": "string"
+              },
+              "from": {
+                "type": "string"
+              },
+              "contains": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "MailFilterNewRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "token",
+          "data"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "mail"
+          },
+          "action": {
+            "type": "string",
+            "const": "filter-new"
+          },
+          "token": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "from",
+              "contains",
+              "folder",
+              "action"
+            ],
+            "properties": {
+              "from": {
+                "type": "string"
+              },
+              "contains": {
+                "type": "string"
+              },
+              "folder": {
+                "type": "string",
+                "description": "Target custom folder ID as string."
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "delete",
+                  "read",
+                  "move"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "AdminFeedbackNewRequest": {
+        "type": "object",
+        "required": [
+          "service",
+          "action",
+          "token",
+          "data"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "admin"
+          },
+          "action": {
+            "type": "string",
+            "const": "feedback-new"
+          },
+          "token": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "type",
+              "subject",
+              "message",
+              "attachments"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "question",
+                  "bug",
+                  "payment"
+                ]
+              },
+              "subject": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "attachments": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "name",
+                    "content"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "content": {
+                      "type": "string",
+                      "description": "Base64-encoded file content."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

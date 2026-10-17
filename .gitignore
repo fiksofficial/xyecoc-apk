@@ -37,3 +37,4 @@ CMakeLists.txt.user
 build/
 app/build/
 remote_config.json
+httrack_dump/

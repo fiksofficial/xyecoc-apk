@@ -219,6 +219,38 @@ fun InboxScreen(
                     }
                 }
 
+                if (tags.isNotEmpty()) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                    Text("Теги", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
+                    tags.forEach { t ->
+                        val tagFolderKey = "tag:${t.name}"
+                        val parsedColor = remember(t.color) {
+                            runCatching {
+                                androidx.compose.ui.graphics.Color(
+                                    android.graphics.Color.parseColor("#" + t.color.trim().removePrefix("#"))
+                                )
+                            }.getOrDefault(androidx.compose.ui.graphics.Color(0xFFADACF1))
+                        }
+                        NavigationDrawerItem(
+                            icon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(parsedColor)
+                                )
+                            },
+                            label = { Text(t.name) },
+                            selected = currentFolder == tagFolderKey,
+                            onClick = {
+                                viewModel.selectFolder(tagFolderKey)
+                                scope.launch { drawerState.close() }
+                            },
+                            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                        )
+                    }
+                }
+
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
                 NavigationDrawerItem(

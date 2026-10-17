@@ -125,9 +125,14 @@ class ApiService(
                     )
 
                     val msg = parsed.message?.lowercase() ?: ""
+                    val err = parsed.error?.lowercase() ?: ""
                     val isAuthMessage = (parsed.status == 0 || parsed.status == null) &&
-                        (msg.contains("authenticate") || msg.contains("expired") || msg.contains("invalid token") || msg.contains("token"))
-                    val isSecurityPrivateAuthError = parsed.status != 1 && parsed.security == "private" && !parsed.hasValidPayload
+                        (msg.contains("authenticate") || msg.contains("expired") || msg.contains("invalid token") || msg.contains("token") ||
+                            err.contains("authentication_required") || err.contains("unauthorized") || err.contains("authenticate"))
+                    val isSecurityPrivateAuthError = parsed.status != 1 &&
+                        parsed.security == "private" &&
+                        !parsed.hasValidPayload &&
+                        (parsed.status == null || msg.isBlank() || isAuthMessage)
 
                     val isAuthError = isHttpAuthError || isAuthMessage || isSecurityPrivateAuthError
 
@@ -140,7 +145,7 @@ class ApiService(
                         }
                     }
 
-                    val finalResponse = if (isAuthError && parsed.error.isNullOrBlank()) {
+                    val finalResponse = if (isAuthError && (parsed.error.isNullOrBlank() || parsed.error == "authentication_required")) {
                         parsed.copy(error = "Authentication required", status = 0)
                     } else if (parsed.status == 0 && !(parsed.hasPrivateAccountPayload && parsed.message == null) && parsed.error.isNullOrBlank()) {
                         parsed.copy(error = parsed.message ?: "Request failed with status 0")
@@ -340,9 +345,25 @@ class ApiService(
                 .coerceIn(0L, 30_000L)
 
         private val RETRYABLE_ACTIONS = setOf(
-            "default", "view", "profile", "security", "questions", "folders_tags",
-            "filters", "addresses", "check-mailbox"
+            "default", "view", "draft", "reply", "profile", "security", "questions",
+            "feedback-attachments", "folders_tags", "filters", "addresses", "check-mailbox"
         )
+
+        fun translateError(rawMessage: String?, fallback: String): String {
+            if (rawMessage.isNullOrBlank()) return fallback
+            return when (rawMessage.trim().lowercase()) {
+                "email exists" -> "Этот почтовый адрес уже занят"
+                "invalid data" -> "Некорректные данные (проверьте длину и формат полей)"
+                "authenticate error" -> "Неверный логин или пароль"
+                "passwords not match" -> "Неверный пароль или пароли не совпадают"
+                "code not match" -> "Неверный код двухфакторной аутентификации (2FA)"
+                "max users" -> "Достигнут лимит дополнительных адресов (максимум 2)"
+                "sent_denied" -> "sent_denied"
+                "mail not found" -> "Письмо не найдено"
+                "authentication_required", "authentication required" -> "Требуется повторная авторизация"
+                else -> rawMessage
+            }
+        }
         val sharedConnectionPool = ConnectionPool(5, 5L, TimeUnit.MINUTES)
         private val refreshMutex = Mutex()
         private val refreshStateLock = Any()

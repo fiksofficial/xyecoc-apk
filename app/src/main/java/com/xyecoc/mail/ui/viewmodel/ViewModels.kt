@@ -35,7 +35,9 @@ class AuthViewModel(
                     if (resp.isSuccess() && !resp.extractToken().isNullOrBlank()) {
                         _uiState.value = AuthUiState.Success
                     } else {
-                        _uiState.value = AuthUiState.Error(resp.message ?: "Ошибка входа")
+                        _uiState.value = AuthUiState.Error(
+                            com.xyecoc.mail.data.api.ApiService.translateError(resp.message, "Ошибка входа")
+                        )
                     }
                 }
             }
@@ -43,18 +45,30 @@ class AuthViewModel(
     }
 
     fun register(email: String, pass: String) {
+        val localPart = email.substringBefore("@").trim()
+        val fullEmail = "$localPart@xyecoc.com"
         viewModelScope.launch {
             _uiState.value = AuthUiState.Loading
-            val checkResp = authRepo.checkMailbox(email.split("@").first())
-            if (checkResp.status != 1 && checkResp.error != null) {
-                _uiState.value = AuthUiState.Error(checkResp.message ?: "Имя ящика недоступно (мин. 10 символов)")
+            val checkResp = authRepo.checkMailbox(localPart)
+            if (!checkResp.isSuccess()) {
+                _uiState.value = AuthUiState.Error(
+                    com.xyecoc.mail.data.api.ApiService.translateError(
+                        checkResp.message ?: checkResp.error,
+                        "Имя ящика недоступно (мин. 10 символов)"
+                    )
+                )
                 return@launch
             }
-            val regResp = authRepo.register(email, pass)
+            val regResp = authRepo.register(localPart, pass)
             if (regResp.isSuccess()) {
-                login(email, pass)
+                login(fullEmail, pass)
             } else {
-                _uiState.value = AuthUiState.Error(regResp.message ?: "Ошибка регистрации")
+                _uiState.value = AuthUiState.Error(
+                    com.xyecoc.mail.data.api.ApiService.translateError(
+                        regResp.message ?: regResp.error,
+                        "Ошибка регистрации"
+                    )
+                )
             }
         }
     }
@@ -68,10 +82,14 @@ class AuthViewModel(
                 _uiState.value = if (loginResponse.isSuccess() && !loginResponse.extractToken().isNullOrBlank()) {
                     AuthUiState.Success
                 } else {
-                    AuthUiState.Error(loginResponse.message ?: "Не удалось завершить вход")
+                    AuthUiState.Error(
+                        com.xyecoc.mail.data.api.ApiService.translateError(loginResponse.message, "Не удалось завершить вход")
+                    )
                 }
             } else {
-                _uiState.value = AuthUiState.Error(resp.message ?: "Неверный код 2FA")
+                _uiState.value = AuthUiState.Error(
+                    com.xyecoc.mail.data.api.ApiService.translateError(resp.message, "Неверный код 2FA")
+                )
             }
         }
     }
@@ -83,7 +101,9 @@ class AuthViewModel(
             if (resp.isSuccess()) {
                 _uiState.value = AuthUiState.MessageSent
             } else {
-                _uiState.value = AuthUiState.Error(resp.message ?: "Ошибка отправки запроса")
+                _uiState.value = AuthUiState.Error(
+                    com.xyecoc.mail.data.api.ApiService.translateError(resp.message, "Ошибка отправки запроса")
+                )
             }
         }
     }
@@ -165,7 +185,7 @@ class InboxViewModel(
             folders.collect { folderList ->
                 val current = _currentFolder.value
                 val isSystem = listOf("inbox", "sent", "important", "draft", "spam", "trash").contains(current)
-                if (!isSystem && folderList.isNotEmpty()) {
+                if (!isSystem && !current.startsWith("tag:") && folderList.isNotEmpty()) {
                     if (folderList.none { it.name == current }) {
                         _currentFolder.value = "inbox"
                         refresh()
@@ -396,6 +416,12 @@ class ComposeViewModel(
     private val _signature = MutableStateFlow("")
     val signature: StateFlow<String> = _signature.asStateFlow()
 
+    private val _sentAccess = MutableStateFlow<Int?>(null)
+    val sentAccess: StateFlow<Int?> = _sentAccess.asStateFlow()
+
+    private val _signatureNew = MutableStateFlow(true)
+    private val _signatureReply = MutableStateFlow(true)
+
     val aliases: StateFlow<List<AliasAddress>> = settingsRepo.getLocalAliases()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -405,6 +431,9 @@ class ComposeViewModel(
             if (!prof.signature.isNullOrBlank()) {
                 _signature.value = prof.signature
             }
+            prof.sentAccess?.let { _sentAccess.value = it }
+            prof.signatureNew?.let { _signatureNew.value = it }
+            prof.signatureReply?.let { _signatureReply.value = it }
             settingsRepo.fetchAddresses()
         }
     }
@@ -421,12 +450,17 @@ class ComposeViewModel(
         onError: (String) -> Unit
     ) {
         if (_isSending.value) return
+        if (!isDraft && _sentAccess.value == 0) {
+            onError("sent_denied")
+            return
+        }
         val users = recipients.split(",").map { it.trim() }.filter { it.isNotBlank() }
         if (users.isEmpty()) {
             onError("Укажите получателя")
             return
         }
-        val fullBody = if (!isDraft && _signature.value.isNotBlank() && !body.contains(_signature.value)) {
+        val shouldAppendSignature = if (replyToMailId != null) _signatureReply.value else _signatureNew.value
+        val fullBody = if (!isDraft && shouldAppendSignature && _signature.value.isNotBlank() && !body.contains(_signature.value)) {
             "$body<br><br>${_signature.value}"
         } else {
             body
@@ -557,7 +591,7 @@ class SettingsViewModel(
                         deletedAt = response.deletedAt
                     )
                 } else {
-                    _statusMessage.value = response.message ?: "Не удалось обновить данные безопасности"
+                    _statusMessage.value = com.xyecoc.mail.data.api.ApiService.translateError(response.message, "Не удалось обновить данные безопасности")
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -584,7 +618,7 @@ class SettingsViewModel(
                 _statusMessage.value = "Профиль и подпись успешно сохранены"
                 loadAll()
             } else {
-                _statusMessage.value = resp.message ?: "Ошибка сохранения профиля"
+                _statusMessage.value = com.xyecoc.mail.data.api.ApiService.translateError(resp.message, "Ошибка сохранения профиля")
             }
         }
     }
@@ -592,7 +626,7 @@ class SettingsViewModel(
     fun updatePassword(oldPass: String, newPass: String, code2fa: String?) {
         viewModelScope.launch {
             val resp = settingsRepo.updatePassword(oldPass, newPass, code2fa)
-            _statusMessage.value = if (resp.isSuccess()) "Пароль успешно изменён" else resp.message ?: "Ошибка смены пароля"
+            _statusMessage.value = if (resp.isSuccess()) "Пароль успешно изменён" else com.xyecoc.mail.data.api.ApiService.translateError(resp.message, "Ошибка смены пароля")
             if (resp.isSuccess()) refreshSecurity()
         }
     }
@@ -605,7 +639,7 @@ class SettingsViewModel(
                 _qrData.value = qr
                 _statusMessage.value = "Ключ 2FA сгенерирован"
             } else {
-                _statusMessage.value = resp.message ?: "Неверный пароль для 2FA"
+                _statusMessage.value = com.xyecoc.mail.data.api.ApiService.translateError(resp.message, "Неверный пароль для 2FA")
             }
         }
     }
@@ -618,7 +652,7 @@ class SettingsViewModel(
             if (resp.isSuccess()) {
                 generate2faQr(password)
             } else {
-                _statusMessage.value = resp.message ?: "Неверный код 2FA"
+                _statusMessage.value = com.xyecoc.mail.data.api.ApiService.translateError(resp.message, "Неверный код 2FA")
             }
         }
     }
@@ -632,7 +666,7 @@ class SettingsViewModel(
                 _qrData.value = null
                 loadAll()
             } else {
-                _statusMessage.value = resp.message ?: "Неверный код 2FA"
+                _statusMessage.value = com.xyecoc.mail.data.api.ApiService.translateError(resp.message, "Неверный код 2FA")
             }
         }
     }
@@ -645,7 +679,7 @@ class SettingsViewModel(
                 _statusMessage.value = "Двухфакторная аутентификация отключена!"
                 loadAll()
             } else {
-                _statusMessage.value = resp.message ?: "Неверный код 2FA"
+                _statusMessage.value = com.xyecoc.mail.data.api.ApiService.translateError(resp.message, "Неверный код 2FA")
             }
         }
     }
@@ -657,7 +691,7 @@ class SettingsViewModel(
                 _statusMessage.value = "Резервный email $email успешно сохранен"
                 loadAll()
             } else {
-                _statusMessage.value = resp.message ?: "Ошибка сохранения email"
+                _statusMessage.value = com.xyecoc.mail.data.api.ApiService.translateError(resp.message, "Ошибка сохранения email")
             }
         }
     }
@@ -669,7 +703,7 @@ class SettingsViewModel(
                 _statusMessage.value = "Статус аккаунта успешно обновлен"
                 loadAll()
             } else {
-                _statusMessage.value = resp.message ?: "Ошибка изменения статуса"
+                _statusMessage.value = com.xyecoc.mail.data.api.ApiService.translateError(resp.message, "Ошибка изменения статуса")
             }
         }
     }
@@ -680,7 +714,7 @@ class SettingsViewModel(
             _statusMessage.value = if (resp.isSuccess()) {
                 "Папка \"$name\" успешно создана"
             } else {
-                resp.message ?: resp.error ?: "Ошибка создания папки"
+                com.xyecoc.mail.data.api.ApiService.translateError(resp.message ?: resp.error, "Ошибка создания папки")
             }
         }
     }
@@ -691,7 +725,7 @@ class SettingsViewModel(
             _statusMessage.value = if (resp.isSuccess()) {
                 "Папка \"$name\" обновлена"
             } else {
-                resp.message ?: resp.error ?: "Ошибка обновления папки"
+                com.xyecoc.mail.data.api.ApiService.translateError(resp.message ?: resp.error, "Ошибка обновления папки")
             }
         }
     }
@@ -702,7 +736,7 @@ class SettingsViewModel(
             _statusMessage.value = if (resp.isSuccess()) {
                 "Папка удалена"
             } else {
-                resp.message ?: resp.error ?: "Ошибка удаления папки"
+                com.xyecoc.mail.data.api.ApiService.translateError(resp.message ?: resp.error, "Ошибка удаления папки")
             }
         }
     }
@@ -713,7 +747,7 @@ class SettingsViewModel(
             _statusMessage.value = if (resp.isSuccess()) {
                 "Тег \"$name\" успешно создан"
             } else {
-                resp.message ?: resp.error ?: "Ошибка создания тега"
+                com.xyecoc.mail.data.api.ApiService.translateError(resp.message ?: resp.error, "Ошибка создания тега")
             }
         }
     }
@@ -724,7 +758,7 @@ class SettingsViewModel(
             _statusMessage.value = if (resp.isSuccess()) {
                 "Тег \"$name\" обновлен"
             } else {
-                resp.message ?: resp.error ?: "Ошибка обновления тега"
+                com.xyecoc.mail.data.api.ApiService.translateError(resp.message ?: resp.error, "Ошибка обновления тега")
             }
         }
     }
@@ -735,7 +769,7 @@ class SettingsViewModel(
             _statusMessage.value = if (resp.isSuccess()) {
                 "Тег удален"
             } else {
-                resp.message ?: resp.error ?: "Ошибка удаления тега"
+                com.xyecoc.mail.data.api.ApiService.translateError(resp.message ?: resp.error, "Ошибка удаления тега")
             }
         }
     }
@@ -746,7 +780,7 @@ class SettingsViewModel(
             _statusMessage.value = if (resp.isSuccess()) {
                 "Правило фильтрации успешно добавлено"
             } else {
-                resp.message ?: resp.error ?: "Ошибка добавления правила"
+                com.xyecoc.mail.data.api.ApiService.translateError(resp.message ?: resp.error, "Ошибка добавления правила")
             }
         }
     }
@@ -757,7 +791,7 @@ class SettingsViewModel(
             _statusMessage.value = if (resp.isSuccess()) {
                 "Правило фильтрации удалено"
             } else {
-                resp.message ?: resp.error ?: "Ошибка удаления правила"
+                com.xyecoc.mail.data.api.ApiService.translateError(resp.message ?: resp.error, "Ошибка удаления правила")
             }
         }
     }
@@ -768,7 +802,7 @@ class SettingsViewModel(
             _statusMessage.value = if (resp.isSuccess()) {
                 "Алиас \"$email\" успешно добавлен"
             } else {
-                resp.message ?: resp.error ?: "Ошибка добавления алиаса"
+                com.xyecoc.mail.data.api.ApiService.translateError(resp.message ?: resp.error, "Ошибка добавления алиаса")
             }
         }
     }
@@ -779,7 +813,7 @@ class SettingsViewModel(
             _statusMessage.value = if (resp.isSuccess()) {
                 "Алиас удален"
             } else {
-                resp.message ?: resp.error ?: "Ошибка удаления алиаса"
+                com.xyecoc.mail.data.api.ApiService.translateError(resp.message ?: resp.error, "Ошибка удаления алиаса")
             }
         }
     }

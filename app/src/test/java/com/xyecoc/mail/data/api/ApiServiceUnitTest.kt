@@ -538,6 +538,87 @@ class ApiServiceUnitTest {
         assertEquals(3, server.requestCount)
     }
 
+    @Test
+    fun testPrivateEndpointBusinessErrorsDoNotTriggerRefreshAndPreserveMessage() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody(
+            """{"status":0,"message":"sent_denied","service":"mail","action":"message-new","security":"private"}"""
+        ))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(
+            """{"status":0,"message":"passwords not match","service":"account","action":"password-check","security":"private"}"""
+        ))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(
+            """{"status":0,"message":"code not match","service":"account","action":"2fa-update","security":"private"}"""
+        ))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(
+            """{"status":0,"message":"max users","service":"account","action":"register","security":"private"}"""
+        ))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(
+            """{"status":0,"message":"invalid data","service":"mail","action":"folder-new","security":"private"}"""
+        ))
+
+        val api = ApiService(
+            baseUrl = server.url("/").toString(),
+            client = shortTimeoutClient(),
+            tokenProvider = { "valid_jwt_token" }
+        )
+
+        val sentResp = api.request(RequestPayload(service = "mail", action = "message-new"), object : TypeToken<ApiResponse<Any>>() {})
+        val passResp = api.request(RequestPayload(service = "account", action = "password-check"), object : TypeToken<ApiResponse<Any>>() {})
+        val codeResp = api.request(RequestPayload(service = "account", action = "2fa-update"), object : TypeToken<ApiResponse<Any>>() {})
+        val maxUsersResp = api.request(RequestPayload(service = "account", action = "register"), object : TypeToken<ApiResponse<Any>>() {})
+        val invalidDataResp = api.request(RequestPayload(service = "mail", action = "folder-new"), object : TypeToken<ApiResponse<Any>>() {})
+
+        assertFalse(sentResp.isSuccess())
+        assertEquals("sent_denied", sentResp.message)
+        assertEquals("sent_denied", sentResp.error)
+
+        assertFalse(passResp.isSuccess())
+        assertEquals("passwords not match", passResp.message)
+        assertEquals("passwords not match", passResp.error)
+
+        assertFalse(codeResp.isSuccess())
+        assertEquals("code not match", codeResp.message)
+
+        assertFalse(maxUsersResp.isSuccess())
+        assertEquals("max users", maxUsersResp.message)
+
+        assertFalse(invalidDataResp.isSuccess())
+        assertEquals("invalid data", invalidDataResp.message)
+
+        assertEquals("Must not trigger refresh-token on business errors", 5, server.requestCount)
+    }
+
+    @Test
+    fun testAuthenticationRequiredErrorTriggersTokenRefresh() = runTest {
+        var token = "expired.jwt"
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"error":"authentication_required"}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status":1,"token":"refreshed.jwt"}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status":1,"mails":[],"security":"private"}"""))
+
+        val api = ApiService(
+            baseUrl = server.url("/").toString(),
+            client = shortTimeoutClient(),
+            tokenProvider = { token },
+            tokenSaver = { token = it }
+        )
+
+        val resp = api.request(RequestPayload(service = "mail", action = "default"), object : TypeToken<ApiResponse<Any>>() {})
+        assertTrue(resp.isSuccess())
+        assertEquals("refreshed.jwt", token)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun testTranslateErrorMapsBackendCodesToRussianMessages() {
+        assertEquals("Этот почтовый адрес уже занят", ApiService.translateError("email exists", "fallback"))
+        assertEquals("Некорректные данные (проверьте длину и формат полей)", ApiService.translateError("invalid data", "fallback"))
+        assertEquals("Неверный логин или пароль", ApiService.translateError("authenticate error", "fallback"))
+        assertEquals("Неверный пароль или пароли не совпадают", ApiService.translateError("passwords not match", "fallback"))
+        assertEquals("Неверный код двухфакторной аутентификации (2FA)", ApiService.translateError("code not match", "fallback"))
+        assertEquals("Достигнут лимит дополнительных адресов (максимум 2)", ApiService.translateError("max users", "fallback"))
+        assertEquals("sent_denied", ApiService.translateError("sent_denied", "fallback"))
+    }
+
     private fun shortTimeoutClient() = ApiService.sharedClient.newBuilder()
         .connectTimeout(500, TimeUnit.MILLISECONDS)
         .readTimeout(500, TimeUnit.MILLISECONDS)

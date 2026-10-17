@@ -195,7 +195,11 @@ fun ComposeScreen(
                                     onNavigateBack()
                                 },
                                 onError = { err ->
-                                    Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                                    if (err.contains("sent_denied", ignoreCase = true)) {
+                                        showSendingDisabledDialog = true
+                                    } else {
+                                        Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                                    }
                                 }
                             )
                         },

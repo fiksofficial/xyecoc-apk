@@ -82,6 +82,9 @@ interface FolderDao {
     @Query("SELECT * FROM folders WHERE id = :folderId LIMIT 1")
     suspend fun getFolderById(folderId: Long): Folder?
 
+    @Query("SELECT * FROM folders WHERE name = :name LIMIT 1")
+    suspend fun getFolderByName(name: String): Folder?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertFolders(folders: List<Folder>)
 
@@ -103,6 +106,12 @@ interface FolderDao {
 interface TagDao {
     @Query("SELECT * FROM tags ORDER BY name ASC")
     fun getAllTags(): Flow<List<Tag>>
+
+    @Query("SELECT * FROM tags WHERE id = :tagId LIMIT 1")
+    suspend fun getTagById(tagId: Long): Tag?
+
+    @Query("SELECT * FROM tags WHERE name = :name LIMIT 1")
+    suspend fun getTagByName(name: String): Tag?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTags(tags: List<Tag>)

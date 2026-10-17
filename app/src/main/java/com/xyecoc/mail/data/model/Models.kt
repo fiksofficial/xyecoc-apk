@@ -226,12 +226,15 @@ data class ApiResponse<T>(
     val qr: String? = null,
     @SerializedName("qr_image") val qrImage: String? = null,
     val secret: String? = null,
+    @SerializedName("sent_access") val sentAccess: Int? = null,
+    @SerializedName("group") val group: Int? = null,
     val security: String? = null
 ) {
     val hasPrivateAccountPayload: Boolean
         get() = security == "private" &&
             (id != null || !email.isNullOrBlank() || firstName != null || signature != null ||
                 twoFactor != null || reserveEmail != null || storageUsed != null || storageTotal != null ||
+                sentAccess != null || group != null ||
                 !qr.isNullOrBlank() || !qrImage.isNullOrBlank() || !secret.isNullOrBlank())
 
     val hasValidPayload: Boolean

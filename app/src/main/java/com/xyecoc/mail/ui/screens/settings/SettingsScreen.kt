@@ -731,7 +731,14 @@ fun FoldersTagsTab(viewModel: SettingsViewModel) {
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(modifier = Modifier.size(16.dp).clip(CircleShape).background(androidx.compose.ui.graphics.Color(android.graphics.Color.parseColor("#" + tag.color))))
+                        val safeTagColor = remember(tag.color) {
+                            runCatching {
+                                androidx.compose.ui.graphics.Color(
+                                    android.graphics.Color.parseColor("#" + tag.color.trim().removePrefix("#"))
+                                )
+                            }.getOrDefault(androidx.compose.ui.graphics.Color(0xFFADACF1))
+                        }
+                        Box(modifier = Modifier.size(16.dp).clip(CircleShape).background(safeTagColor))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(tag.name, fontWeight = FontWeight.Medium)
                     }
