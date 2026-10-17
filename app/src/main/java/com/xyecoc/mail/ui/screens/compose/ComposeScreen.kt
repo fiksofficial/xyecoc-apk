@@ -26,6 +26,7 @@ import com.xyecoc.mail.XyecocApp
 import com.xyecoc.mail.data.model.Attachment
 import com.xyecoc.mail.ui.viewmodel.ComposeViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -33,14 +34,36 @@ fun ComposeScreen(
     initialTo: String = "",
     initialSubject: String = "",
     initialBody: String = "",
+    replyToMailId: Long? = null,
     onNavigateBack: () -> Unit,
     viewModel: ComposeViewModel = viewModel()
 ) {
     val pendingData = remember { com.xyecoc.mail.util.MailIntentHandler.consumePending() }
-    var to by remember { mutableStateOf(pendingData?.to?.ifBlank { initialTo } ?: initialTo) }
-    var subject by remember { mutableStateOf(pendingData?.subject?.ifBlank { initialSubject } ?: initialSubject) }
-    var body by remember { mutableStateOf(TextFieldValue(pendingData?.body?.ifBlank { initialBody } ?: initialBody)) }
+    val cleanInitialTo = remember(initialTo) { com.xyecoc.mail.util.CloudflareUtils.cleanText(initialTo) }
+    val cleanInitialSubject = remember(initialSubject) { com.xyecoc.mail.util.CloudflareUtils.cleanText(initialSubject) }
+    val cleanInitialBody = remember(initialBody) {
+        if (initialBody.contains("<") && initialBody.contains(">")) {
+            com.xyecoc.mail.util.CloudflareUtils.htmlToPlainText(initialBody)
+        } else {
+            com.xyecoc.mail.util.CloudflareUtils.cleanText(initialBody)
+        }
+    }
+    val rawTo = pendingData?.to?.ifBlank { cleanInitialTo } ?: cleanInitialTo
+    val rawSubject = pendingData?.subject?.ifBlank { cleanInitialSubject } ?: cleanInitialSubject
+    val rawBody = pendingData?.body?.ifBlank { cleanInitialBody } ?: cleanInitialBody
+
+    var to by remember { mutableStateOf(com.xyecoc.mail.util.CloudflareUtils.cleanText(rawTo)) }
+    var subject by remember { mutableStateOf(com.xyecoc.mail.util.CloudflareUtils.cleanText(rawSubject)) }
+    var body by remember {
+        val sanitizedBody = if (rawBody.contains("<") && rawBody.contains(">")) {
+            com.xyecoc.mail.util.CloudflareUtils.htmlToPlainText(rawBody)
+        } else {
+            com.xyecoc.mail.util.CloudflareUtils.cleanText(rawBody)
+        }
+        mutableStateOf(TextFieldValue(sanitizedBody))
+    }
     val attachments = remember { mutableStateListOf<Attachment>() }
+    var isLoadingAttachment by remember { mutableStateOf(false) }
     val isSending by viewModel.isSending.collectAsStateWithLifecycle()
     val signature by viewModel.signature.collectAsStateWithLifecycle()
     val aliases by viewModel.aliases.collectAsStateWithLifecycle()
@@ -51,6 +74,7 @@ fun ComposeScreen(
     var showSendingDisabledDialog by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     // Загрузка вложений из внешнего интента ("Отправить с помощью" / Share sheet)
     LaunchedEffect(pendingData) {
@@ -74,21 +98,28 @@ fun ComposeScreen(
 
     val filePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
-            try {
-                val maxCount = com.xyecoc.mail.util.RemoteConfigManager.maxAttachmentCount
-                if (attachments.size >= maxCount) {
-                    Toast.makeText(context, "Максимум $maxCount вложений", Toast.LENGTH_SHORT).show()
-                    return@rememberLauncherForActivityResult
+            scope.launch {
+                isLoadingAttachment = true
+                try {
+                    val maxCount = com.xyecoc.mail.util.RemoteConfigManager.maxAttachmentCount
+                    if (attachments.size >= maxCount) {
+                        Toast.makeText(context, "Максимум $maxCount вложений", Toast.LENGTH_SHORT).show()
+                        return@launch
+                    }
+                    val attach = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.xyecoc.mail.util.MailIntentHandler.loadAttachmentFromUri(context, uri)
+                    }
+                    if (attach != null) {
+                        attachments.add(attach)
+                    } else {
+                        val maxSizeMb = com.xyecoc.mail.util.RemoteConfigManager.maxAttachmentSizeMb
+                        Toast.makeText(context, "Не удалось прикрепить файл (лимит $maxSizeMb МБ)", Toast.LENGTH_SHORT).show()
+                    }
+                } catch (e: Exception) {
+                    Toast.makeText(context, "Ошибка чтения файла", Toast.LENGTH_SHORT).show()
+                } finally {
+                    isLoadingAttachment = false
                 }
-                val attach = com.xyecoc.mail.util.MailIntentHandler.loadAttachmentFromUri(context, uri)
-                if (attach != null) {
-                    attachments.add(attach)
-                } else {
-                    val maxSizeMb = com.xyecoc.mail.util.RemoteConfigManager.maxAttachmentSizeMb
-                    Toast.makeText(context, "Не удалось прикрепить файл (лимит $maxSizeMb МБ)", Toast.LENGTH_SHORT).show()
-                }
-            } catch (e: Exception) {
-                Toast.makeText(context, "Ошибка чтения файла", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -106,6 +137,7 @@ fun ComposeScreen(
                 actions = {
                     if (com.xyecoc.mail.util.RemoteConfigManager.draftsEnabled) {
                         IconButton(
+                            enabled = !isSending,
                             onClick = {
                                 viewModel.send(
                                     recipients = to,
@@ -113,6 +145,8 @@ fun ComposeScreen(
                                     body = body.text,
                                     attachments = attachments.toList(),
                                     isDraft = true,
+                                    replyToMailId = replyToMailId,
+                                    from = selectedSender.takeIf { it.isNotBlank() },
                                     onSuccess = {
                                         Toast.makeText(context, "Черновик сохранён", Toast.LENGTH_SHORT).show()
                                         onNavigateBack()
@@ -127,7 +161,7 @@ fun ComposeScreen(
                         }
                     }
                     if (com.xyecoc.mail.util.RemoteConfigManager.attachmentsEnabled) {
-                        IconButton(onClick = { filePickerLauncher.launch("*/*") }) {
+                        IconButton(enabled = !isLoadingAttachment, onClick = { filePickerLauncher.launch("*/*") }) {
                             Icon(Icons.Default.Attachment, contentDescription = "Вложения")
                         }
                     }
@@ -144,14 +178,20 @@ fun ComposeScreen(
                                 Toast.makeText(context, "Слишком много получателей (максимум $maxRecipients)", Toast.LENGTH_SHORT).show()
                                 return@Button
                             }
-                            viewModel.send(
+                                viewModel.send(
                                 recipients = to,
                                 subject = subject,
                                 body = body.text,
                                 attachments = attachments.toList(),
-                                isDraft = false,
+                                    isDraft = false,
+                                    replyToMailId = replyToMailId,
+                                    from = selectedSender.takeIf { it.isNotBlank() },
                                 onSuccess = {
-                                    Toast.makeText(context, "Письмо отправлено!", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(
+                                        context,
+                                        "Письмо добавлено в очередь отправки",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                     onNavigateBack()
                                 },
                                 onError = { err ->
@@ -159,7 +199,7 @@ fun ComposeScreen(
                                 }
                             )
                         },
-                        enabled = !isSending && to.isNotBlank(),
+                        enabled = !isSending && !isLoadingAttachment && to.isNotBlank(),
                         modifier = Modifier.padding(end = 8.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer)
                     ) {

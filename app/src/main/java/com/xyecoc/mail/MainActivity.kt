@@ -108,7 +108,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        com.xyecoc.mail.util.MailAlarmScheduler.scheduleNextAlarm(this)
+        if (RemoteConfigManager.pushPollEnabled) {
+            com.xyecoc.mail.util.MailAlarmScheduler.scheduleNextAlarm(this)
+        } else {
+            com.xyecoc.mail.util.MailAlarmScheduler.cancelAlarm(this)
+        }
     }
 
     private fun scheduleMailPolling() {

@@ -18,7 +18,7 @@ import com.google.gson.annotations.SerializedName
     ]
 )
 data class MailItem(
-    @PrimaryKey val id: Long,
+    @PrimaryKey val id: Long = 0L,
     val subject: String = "",
     val snippet: String = "",
     val sender: String = "",
@@ -51,7 +51,7 @@ data class MailItem(
  */
 @Immutable
 data class MailPreview(
-    val id: Long,
+    val id: Long = 0L,
     val subject: String = "",
     val snippet: String = "",
     val sender: String = "",
@@ -97,6 +97,7 @@ data class MailDetails(
     val message: String? = null,
     @SerializedName("created_at") val createdAt: String? = null,
     val read: Boolean = false,
+    val important: Boolean = false,
     val attachments: List<Attachment?> = emptyList()
 ) {
     fun getDisplayName(): String {
@@ -114,16 +115,17 @@ data class MailDetails(
         return com.xyecoc.mail.util.CloudflareUtils.cleanText(raw)
     }
 
+    @Suppress("USELESS_ELVIS", "UNCHECKED_CAST")
     fun getValidAttachments(): List<Attachment> {
-        return attachments.filterNotNull()
+        return ((attachments as List<Attachment?>?) ?: emptyList()).filterNotNull()
     }
 }
 
 @Immutable
 @Entity(tableName = "folders")
 data class Folder(
-    @PrimaryKey val id: Long,
-    val name: String,
+    @PrimaryKey val id: Long = 0L,
+    val name: String = "",
     val from: String? = null,
     val contains: String? = null,
     val unreadCount: Int = 0
@@ -132,9 +134,9 @@ data class Folder(
 @Immutable
 @Entity(tableName = "tags")
 data class Tag(
-    @PrimaryKey val id: Long,
-    val name: String,
-    val color: String,
+    @PrimaryKey val id: Long = 0L,
+    val name: String = "",
+    val color: String = "",
     val from: String? = null,
     val contains: String? = null
 )
@@ -142,7 +144,7 @@ data class Tag(
 @Immutable
 @Entity(tableName = "filters")
 data class FilterItem(
-    @PrimaryKey val id: Long,
+    @PrimaryKey val id: Long = 0L,
     val from: String = "",
     val contains: String = "",
     val folder: Long? = null,
@@ -152,14 +154,14 @@ data class FilterItem(
 @Immutable
 @Entity(tableName = "aliases")
 data class AliasAddress(
-    @PrimaryKey val id: Long,
-    val email: String
+    @PrimaryKey val id: Long = 0L,
+    val email: String = ""
 )
 
 @Entity(tableName = "accounts")
 data class UserAccount(
-    @PrimaryKey val email: String,
-    val token: String,
+    @PrimaryKey val email: String = "",
+    val token: String = "",
     val firstName: String = "",
     val lastName: String = "",
     val signature: String = "",
@@ -180,7 +182,7 @@ data class SecurityInfo(
 @Immutable
 @Entity(tableName = "feedbacks")
 data class FeedbackItem(
-    @PrimaryKey val id: Long,
+    @PrimaryKey val id: Long = 0L,
     @SerializedName("first_name") val firstName: String = "",
     val type: String = "question",
     val subject: String = "",
@@ -201,6 +203,7 @@ data class ApiResponse<T>(
     val httpStatusCode: Int? = null,
     val total: JsonElement? = null,
     val mails: List<MailItem>? = null,
+    val mail: MailDetails? = null,
     val folders: List<Folder>? = null,
     val tags: List<Tag>? = null,
     val filters: List<FilterItem>? = null,
@@ -233,7 +236,7 @@ data class ApiResponse<T>(
         if (error != null) return false
         if (status == 0) return false
         if (status == 1) return true
-        return mails != null || folders != null || tags != null || filters != null || addresses != null || questions != null ||
+        return mails != null || mail != null || folders != null || tags != null || filters != null || addresses != null || questions != null ||
             data != null || !token.isNullOrBlank() || hasPrivateAccountPayload
     }
 
@@ -267,6 +270,7 @@ data class ApiResponse<T>(
     }
 
     fun getMailDetails(): MailDetails? {
+        if (mail != null) return com.xyecoc.mail.util.CloudflareUtils.cleanMailDetails(mail)
         if (data == null) return null
         return try {
             val parsed = Gson().fromJson(data, MailDetails::class.java)

@@ -21,7 +21,10 @@ data class SendMailPayload(
     val subject: String,
     val messageHtml: String,
     val isDraft: Boolean = false,
-    val attachments: List<OutboxAttachmentMeta> = emptyList()
+    val attachments: List<OutboxAttachmentMeta> = emptyList(),
+    val draftId: Long? = null,
+    val replyToMailId: Long? = null,
+    val from: String? = null
 )
 
 data class OutboxAttachmentMeta(

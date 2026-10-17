@@ -168,6 +168,7 @@ class SocketManager(
 
     @Synchronized
     private fun connectInternal(token: String) {
+        if (currentToken != token) return
         try {
             socket?.disconnect()
             socket?.off()
@@ -176,20 +177,24 @@ class SocketManager(
             _connectionState.value = SocketConnectionState.CONNECTING
 
             val opts = IO.Options().apply {
-                query = "token=$token"
+                query = "token=${java.net.URLEncoder.encode(token, Charsets.UTF_8.name())}"
                 auth = mapOf("token" to token)
                 transports = arrayOf("websocket", "polling")
                 reconnection = false // Handled by SocketManager with exponential backoff & jitter
                 timeout = 20000L
             }
 
-            socket = IO.socket(socketUrl, opts).apply {
+            val newSocket = IO.socket(socketUrl, opts)
+            socket = newSocket
+            newSocket.apply {
                 on(Socket.EVENT_CONNECT) {
+                    if (socket !== newSocket || currentToken != token) return@on
                     Log.d("SocketManager", "Connected to WebSocket successfully")
                     _connectionState.value = SocketConnectionState.CONNECTED
                     reconnectAttempts = 0
                 }
                 on(Socket.EVENT_DISCONNECT) { args ->
+                    if (socket !== newSocket) return@on
                     val reason = args.getOrNull(0)?.toString() ?: "unknown"
                     Log.d("SocketManager", "Disconnected from WebSocket (reason: $reason)")
                     _connectionState.value = SocketConnectionState.DISCONNECTED
@@ -198,6 +203,7 @@ class SocketManager(
                     }
                 }
                 on(Socket.EVENT_CONNECT_ERROR) { args ->
+                    if (socket !== newSocket || currentToken != token) return@on
                     val error = args.getOrNull(0)?.toString() ?: "unknown"
                     Log.w("SocketManager", "Socket connection error: $error")
                     _connectionState.value = SocketConnectionState.DISCONNECTED
@@ -205,17 +211,7 @@ class SocketManager(
                 }
 
                 val handleIncoming: (Array<Any>) -> Unit = { args ->
-                    val data = args.getOrNull(0)
-                    if (data != null) {
-                        try {
-                            val jsonStr = data.toString()
-                            val type = object : TypeToken<ApiResponse<Any>>() {}.type
-                            val response: ApiResponse<Any> = gson.fromJson(jsonStr, type)
-                            _mailUpdatesFlow.tryEmit(response)
-                        } catch (e: Exception) {
-                            Log.e("SocketManager", "Failed to parse socket response: $data", e)
-                        }
-                    }
+                    handleIncomingPayload(args.getOrNull(0))
                 }
                 on("response") { handleIncoming(it) }
                 on("mail") { handleIncoming(it) }
@@ -230,6 +226,38 @@ class SocketManager(
             _connectionState.value = SocketConnectionState.DISCONNECTED
             reconnect(immediate = false)
         }
+    }
+
+    internal fun parseAndCleanSocketUpdate(jsonStr: String): ApiResponse<Any>? {
+        if (jsonStr.isBlank()) return null
+        return try {
+            val type = object : TypeToken<ApiResponse<Any>>() {}.type
+            val rawResponse: ApiResponse<Any> = gson.fromJson(jsonStr, type) ?: return null
+            val cleanedMails = rawResponse.mails?.map { mail ->
+                val defaultFolder = (mail.folder as String?)?.ifBlank { "inbox" } ?: "inbox"
+                com.xyecoc.mail.util.CloudflareUtils.cleanMailItem(mail, defaultFolder = defaultFolder)
+            }
+            val cleanedMailDetails = rawResponse.mail?.let {
+                com.xyecoc.mail.util.CloudflareUtils.cleanMailDetails(it)
+            }
+            if (cleanedMails != null || cleanedMailDetails != null) {
+                rawResponse.copy(
+                    mails = cleanedMails ?: rawResponse.mails,
+                    mail = cleanedMailDetails ?: rawResponse.mail
+                )
+            } else {
+                rawResponse
+            }
+        } catch (e: Exception) {
+            Log.e("SocketManager", "Failed to parse socket response: $jsonStr", e)
+            null
+        }
+    }
+
+    internal fun handleIncomingPayload(data: Any?): Boolean {
+        if (data == null) return false
+        val response = parseAndCleanSocketUpdate(data.toString()) ?: return false
+        return _mailUpdatesFlow.tryEmit(response)
     }
 
     fun emitRequest(payload: RequestPayload) {

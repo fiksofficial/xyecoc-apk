@@ -8,6 +8,7 @@ import com.xyecoc.mail.data.local.entity.ActionStatus
 import com.xyecoc.mail.data.local.entity.ActionType
 import com.xyecoc.mail.data.local.entity.PendingAction
 import com.xyecoc.mail.data.model.ApiResponse
+import com.xyecoc.mail.data.model.SendMailPayload
 import com.xyecoc.mail.util.INetworkMonitor
 import com.xyecoc.mail.util.NetworkTransition
 import com.xyecoc.mail.util.NetworkType
@@ -23,6 +24,41 @@ import org.junit.Before
 import org.junit.Test
 
 class OfflineActionDispatcherTest {
+
+    @Test
+    fun sendRequestMatchesWebsiteContractForNormalDraftAndReply() {
+        val attachments = listOf(mapOf("filename" to "note.txt", "content" to "YQ=="))
+        val normal = OfflineActionDispatcher.createSendRequest(
+            SendMailPayload(listOf("a@example.test"), "Subject", "Body"),
+            "token",
+            attachments
+        )
+        assertEquals("message-new", normal.action)
+        assertEquals(null, normal.draftId)
+        val normalData = normal.data as Map<*, *>
+        assertEquals("a@example.test", normalData["users"])
+        assertEquals("Subject", normalData["subject"])
+
+        val draft = OfflineActionDispatcher.createSendRequest(
+            SendMailPayload(emptyList(), "Draft", "Body", isDraft = true),
+            "token",
+            attachments
+        )
+        assertEquals(true, draft.draft)
+        assertEquals(null, draft.draftId)
+
+        val reply = OfflineActionDispatcher.createSendRequest(
+            SendMailPayload(emptyList(), "", "Reply", replyToMailId = 42L),
+            "token",
+            attachments
+        )
+        assertEquals("reply-confirm", reply.action)
+        assertEquals(null, reply.draftId)
+        val replyData = reply.data as Map<*, *>
+        assertEquals(42L, replyData["mail_id"])
+        assertFalse(replyData.containsKey("users"))
+        assertFalse(replyData.containsKey("subject"))
+    }
 
     private val context = mockk<Context>(relaxed = true)
     private val db = mockk<AppDatabase>()
@@ -64,7 +100,7 @@ class OfflineActionDispatcherTest {
         val processed = dispatcher.dispatchPendingActions()
 
         assertEquals(0, processed)
-        coVerify(exactly = 0) { dao.getPendingActionsFifo() }
+        coVerify(exactly = 0) { dao.getPendingActionsFifo(any()) }
     }
 
     @Test
@@ -79,10 +115,11 @@ class OfflineActionDispatcherTest {
             id = 2,
             actionType = ActionType.MAIL_ACTION.name,
             payloadJson = """{"mailId":20,"action":"delete"}""",
-            createdAt = 200L
+            createdAt = 200L,
+            status = ActionStatus.PENDING.name
         )
 
-        coEvery { dao.getPendingActionsFifo() } returns listOf(action1, action2)
+        coEvery { dao.getPendingActionsFifo(any()) } returns listOf(action1, action2)
         coEvery { api.request<Any>(any(), any(), any()) } returns ApiResponse(status = 1, message = "OK")
 
         val dispatcher = OfflineActionDispatcher(
@@ -105,7 +142,24 @@ class OfflineActionDispatcherTest {
     }
 
     @Test
-    fun testRetryableNetworkErrorMarksActionAsFailedRetryableAndHaltsQueue() = runTest {
+    fun testAmbiguousInProgressActionIsNotAutomaticallyReplayed() = runTest {
+        coEvery { dao.getPendingActionsFifo(any()) } returns emptyList()
+        val dispatcher = OfflineActionDispatcher(
+            context = context,
+            db = db,
+            api = api,
+            prefs = prefs,
+            networkMonitor = fakeNetworkMonitor,
+            scope = backgroundScope
+        )
+
+        assertEquals(0, dispatcher.dispatchPendingActions())
+        coVerify(exactly = 0) { api.request<Any>(any(), any(), any()) }
+        coVerify(exactly = 0) { dao.updateStatus(any(), any()) }
+    }
+
+    @Test
+    fun testRetryableErrorMarksActionForLaterAndHaltsFifoWhileOnline() = runTest {
         val action1 = PendingAction(
             id = 1L,
             actionType = ActionType.MAIL_ACTION.name,
@@ -117,10 +171,8 @@ class OfflineActionDispatcherTest {
             payloadJson = """{"mailId":20,"action":"delete"}"""
         )
 
-        coEvery { dao.getPendingActionsFifo() } returns listOf(action1, action2)
-        // Network drops on request failure
+        coEvery { dao.getPendingActionsFifo(any()) } returns listOf(action1, action2)
         coEvery { api.request<Any>(any(), any(), any()) } answers {
-            isConnectedFlow.value = false
             ApiResponse(status = 0, message = "Network timeout", error = "Network timeout")
         }
 
@@ -135,7 +187,15 @@ class OfflineActionDispatcherTest {
         val processed = dispatcher.dispatchPendingActions()
 
         assertEquals(0, processed)
-        coVerify(exactly = 1) { dao.markFailedRetryable(eq(1L), eq(ActionStatus.FAILED_RETRYABLE.name), any(), any()) }
+        coVerify(exactly = 1) {
+            dao.markFailedRetryable(
+                eq(1L),
+                eq(ActionStatus.FAILED_RETRYABLE.name),
+                match { it > System.currentTimeMillis() },
+                any()
+            )
+        }
         coVerify(exactly = 0) { dao.updateStatus(eq(2L), any()) }
+        coVerify(exactly = 1) { api.request<Any>(any(), any(), any()) }
     }
 }

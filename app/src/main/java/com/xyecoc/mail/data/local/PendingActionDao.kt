@@ -19,10 +19,10 @@ interface PendingActionDao {
     @Query("SELECT * FROM pending_actions WHERE id = :id")
     suspend fun getActionById(id: Long): PendingAction?
 
-    @Query("SELECT * FROM pending_actions WHERE status IN ('PENDING', 'FAILED_RETRYABLE') ORDER BY created_at ASC")
-    suspend fun getPendingActionsFifo(): List<PendingAction>
+    @Query("SELECT * FROM pending_actions WHERE status = 'PENDING' OR (status = 'FAILED_RETRYABLE' AND (last_attempt_at IS NULL OR last_attempt_at <= :retryBefore)) ORDER BY created_at ASC")
+    suspend fun getPendingActionsFifo(retryBefore: Long): List<PendingAction>
 
-    @Query("SELECT * FROM pending_actions WHERE action_type = 'SEND_MAIL' ORDER BY created_at DESC")
+    @Query("SELECT * FROM pending_actions WHERE action_type = 'SEND_MAIL' AND status != 'FAILED_PERMANENT' ORDER BY created_at DESC")
     fun getOutboxActions(): Flow<List<PendingAction>>
 
     @Query("SELECT COUNT(*) FROM pending_actions WHERE action_type = 'SEND_MAIL' AND status IN ('PENDING', 'IN_PROGRESS', 'FAILED_RETRYABLE')")

@@ -27,13 +27,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.xyecoc.mail.XyecocApp
 import com.xyecoc.mail.ui.viewmodel.ReaderViewModel
 import com.xyecoc.mail.util.DateUtils
 import com.xyecoc.mail.util.GravatarUtils
 import coil.compose.AsyncImage
 import androidx.compose.ui.layout.ContentScale
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.xyecoc.mail.XyecocApp
 
 @Composable
 fun ReaderScreen(
@@ -45,6 +45,7 @@ fun ReaderScreen(
     val mailDetails by viewModel.mailDetails.collectAsStateWithLifecycle()
     val htmlContent by viewModel.htmlContent.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
+    val loadError by viewModel.loadError.collectAsStateWithLifecycle()
     var showActionMenu by remember { mutableStateOf(false) }
     var showFolderDialog by remember { mutableStateOf(false) }
     var showTagDialog by remember { mutableStateOf(false) }
@@ -68,15 +69,18 @@ fun ReaderScreen(
                     IconButton(onClick = {
                         val details = mailDetails
                         if (details != null) {
-                            val sub = details.subject?.takeIf { it.isNotBlank() } ?: details.snippet ?: ""
-                            val replySubject = if (sub.startsWith("Re:", ignoreCase = true)) sub else "Re: " + sub
+                            val cleanSenderEmail = com.xyecoc.mail.util.CloudflareUtils.cleanText(details.fromEmail ?: "")
+                            val cleanSenderName = details.getDisplayName()
+                            val cleanTo = com.xyecoc.mail.util.CloudflareUtils.cleanText(details.to ?: "")
+                            val cleanSub = details.getDisplaySubject()
+                            val replySubject = if (cleanSub.startsWith("Re:", ignoreCase = true)) cleanSub else "Re: " + cleanSub
                             val quote = "<br><br><blockquote style=\"margin-left: 10px; padding-left: 10px; border-left: 3px solid #ccc; color: #555;\">" +
-                                    "<b>От:</b> " + details.getDisplayName() + " &lt;" + (details.fromEmail ?: "") + "&gt;<br>" +
-                                    "<b>Кому:</b> " + (details.to ?: "") + "<br>" +
+                                    "<b>От:</b> " + cleanSenderName + " &lt;" + cleanSenderEmail + "&gt;<br>" +
+                                    "<b>Кому:</b> " + cleanTo + "<br>" +
                                     "<b>Дата:</b> " + DateUtils.formatDate(details.createdAt ?: "") + "<br>" +
-                                    "<b>Тема:</b> " + (details.subject ?: "") + "<br><br>" +
+                                    "<b>Тема:</b> " + cleanSub + "<br><br>" +
                                     com.xyecoc.mail.util.CloudflareUtils.cleanHtml(htmlContent) + "</blockquote>"
-                            onReplyClick(details.fromEmail ?: "", replySubject, quote)
+                            onReplyClick(cleanSenderEmail, replySubject, quote)
                         }
                     }) {
                         Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = "Ответить")
@@ -138,6 +142,20 @@ fun ReaderScreen(
             Box(modifier = Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
+        } else if (loadError != null && mailDetails == null) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(loadError ?: "Не удалось загрузить письмо", color = MaterialTheme.colorScheme.error)
+                Spacer(modifier = Modifier.height(12.dp))
+                Button(onClick = { viewModel.loadMail(mailId) }) {
+                    Icon(Icons.Default.Refresh, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Повторить")
+                }
+            }
         } else if (mailDetails != null) {
             val mail = mailDetails!!
             Column(
@@ -162,8 +180,14 @@ fun ReaderScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             val displayName = mail.getDisplayName()
                             val avatarChar = displayName.firstOrNull()?.uppercaseChar() ?: '?'
-                            val avatarUrl = androidx.compose.runtime.remember(mail.fromEmail) {
-                                GravatarUtils.getUrl(mail.fromEmail)
+                            val cleanFromEmail = androidx.compose.runtime.remember(mail.fromEmail) {
+                                com.xyecoc.mail.util.CloudflareUtils.cleanText(mail.fromEmail ?: "")
+                            }
+                            val cleanTo = androidx.compose.runtime.remember(mail.to) {
+                                com.xyecoc.mail.util.CloudflareUtils.cleanText(mail.to ?: "")
+                            }
+                            val avatarUrl = androidx.compose.runtime.remember(cleanFromEmail) {
+                                GravatarUtils.getUrl(cleanFromEmail)
                             }
                             Box(
                                 modifier = Modifier
@@ -191,12 +215,12 @@ fun ReaderScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(text = displayName, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    text = mail.fromEmail ?: "",
+                                    text = cleanFromEmail,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
-                                    text = "Кому: " + (mail.to ?: ""),
+                                    text = "Кому: " + cleanTo,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -284,7 +308,10 @@ fun ReaderScreen(
                     },
                     update = { webView ->
                         webView.setBackgroundColor(bgColorInt)
-                        webView.loadDataWithBaseURL("https://cdn.xyecoc.com", styledHtml, "text/html", "utf-8", null)
+                        if (webView.tag != styledHtml) {
+                            webView.loadDataWithBaseURL("https://cdn.xyecoc.com", styledHtml, "text/html", "utf-8", null)
+                            webView.tag = styledHtml
+                        }
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -302,7 +329,6 @@ fun ReaderScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(modifier = Modifier.height(8.dp))
-                        val token = remember { XyecocApp.instance.securePrefs.getToken() ?: "" }
                         androidx.compose.foundation.lazy.LazyRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -312,13 +338,21 @@ fun ReaderScreen(
                                 key = { validAttachments[it].id }
                             ) { index ->
                                 val attach = validAttachments[index]
-                                val downloadUrl = remember(attach.id) {
-                                    "https://cdn.xyecoc.com/data/attachments/mails/" + (attach.createdAt.split("T").firstOrNull() ?: "") + "/" + attach.id + "." + attach.extension + "?token=" + token
-                                }
                                 AssistChip(
                                     onClick = {
-                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl))
-                                        context.startActivity(intent)
+                                        val token = XyecocApp.instance.securePrefs.getToken().orEmpty()
+                                        if (token.isBlank()) {
+                                            Toast.makeText(context, "Войдите в аккаунт, чтобы открыть вложение", Toast.LENGTH_SHORT).show()
+                                            return@AssistChip
+                                        }
+                                        val date = (attach.createdAt as String? ?: "").substringBefore('T')
+                                        val url = com.xyecoc.mail.data.api.ApiService().cdnUrl.trimEnd('/') +
+                                            "/data/attachments/mails/${Uri.encode(date)}/${Uri.encode(attach.id.toString() + "." + attach.extension)}?token=${Uri.encode(token)}"
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                        }.onFailure {
+                                            Toast.makeText(context, "Не удалось открыть вложение", Toast.LENGTH_SHORT).show()
+                                        }
                                     },
                                     label = { Text(attach.fileName + " (" + DateUtils.formatFileSize(attach.fileSize) + ")") },
                                     leadingIcon = { Icon(Icons.Default.Attachment, contentDescription = null) }

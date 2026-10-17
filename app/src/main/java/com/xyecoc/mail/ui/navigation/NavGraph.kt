@@ -6,6 +6,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.navigation.NavType
+import androidx.navigation.NavController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -24,17 +25,25 @@ object Screen {
     const val TwoFactor = "two_factor/{email}/{pass}"
     const val Inbox = "inbox"
     const val Reader = "reader/{mailId}"
-    const val Compose = "compose?to={to}&subject={subject}&body={body}"
+    const val Compose = "compose?to={to}&subject={subject}&body={body}&replyTo={replyTo}"
     const val Settings = "settings"
     const val Support = "support"
 
     fun createTwoFactor(email: String, pass: String) = "two_factor/$email/$pass"
     fun createReader(mailId: Long) = "reader/$mailId"
-    fun createCompose(to: String = "", subject: String = "", body: String = ""): String {
+    fun createCompose(to: String = "", subject: String = "", body: String = "", replyToMailId: Long? = null): String {
         val encodedTo = Uri.encode(to)
         val encodedSubject = Uri.encode(subject)
         val encodedBody = Uri.encode(body)
-        return "compose?to=$encodedTo&subject=$encodedSubject&body=$encodedBody"
+        val replyTo = replyToMailId?.toString().orEmpty()
+        return "compose?to=$encodedTo&subject=$encodedSubject&body=$encodedBody&replyTo=$replyTo"
+    }
+}
+
+private fun NavController.navigateClearingBackStack(route: String) {
+    navigate(route) {
+        popUpTo(graph.id) { inclusive = true }
+        launchSingleTop = true
     }
 }
 
@@ -64,10 +73,8 @@ fun AppNavGraph() {
     }
 
     androidx.compose.runtime.LaunchedEffect(hasToken) {
-        if (!hasToken) {
-            navController.navigate(Screen.Login) {
-                popUpTo(0) { inclusive = true }
-            }
+        if (!hasToken && navController.currentDestination?.route != Screen.Login) {
+            navController.navigateClearingBackStack(Screen.Login)
         }
     }
 
@@ -151,7 +158,7 @@ fun AppNavGraph() {
                 mailId = mailId,
                 onNavigateBack = { navController.popBackStack() },
                 onReplyClick = { to, subject, quotedBody ->
-                    navController.navigate(Screen.createCompose(to = to, subject = subject, body = quotedBody))
+                    navController.navigate(Screen.createCompose(to = to, subject = subject, body = quotedBody, replyToMailId = mailId))
                 }
             )
         }
@@ -170,17 +177,23 @@ fun AppNavGraph() {
                 navArgument("body") {
                     type = NavType.StringType
                     defaultValue = ""
+                },
+                navArgument("replyTo") {
+                    type = NavType.StringType
+                    defaultValue = ""
                 }
             )
         ) { backStackEntry ->
             val to = backStackEntry.arguments?.getString("to") ?: ""
             val subject = backStackEntry.arguments?.getString("subject") ?: ""
             val body = backStackEntry.arguments?.getString("body") ?: ""
+            val replyToMailId = backStackEntry.arguments?.getString("replyTo")?.toLongOrNull()
 
             ComposeScreen(
                 initialTo = to,
                 initialSubject = subject,
                 initialBody = body,
+                replyToMailId = replyToMailId,
                 onNavigateBack = { navController.popBackStack() }
             )
         }
@@ -189,9 +202,7 @@ fun AppNavGraph() {
             SettingsScreen(
                 onNavigateBack = { navController.popBackStack() },
                 onLoggedOut = {
-                    navController.navigate(Screen.Login) {
-                        popUpTo(0) { inclusive = true }
-                    }
+                    navController.navigateClearingBackStack(Screen.Login)
                 }
             )
         }

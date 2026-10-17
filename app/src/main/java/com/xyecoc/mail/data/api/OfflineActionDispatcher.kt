@@ -54,7 +54,7 @@ class OfflineActionDispatcher(
             return 0
         }
 
-        val pendingActions = db.pendingActionDao().getPendingActionsFifo()
+        val pendingActions = db.pendingActionDao().getPendingActionsFifo(System.currentTimeMillis())
         if (pendingActions.isEmpty()) return 0
 
         Log.d(TAG, "Replaying ${pendingActions.size} pending offline actions in FIFO order.")
@@ -81,12 +81,10 @@ class OfflineActionDispatcher(
                     db.pendingActionDao().markFailedRetryable(
                         id = action.id,
                         status = ActionStatus.FAILED_RETRYABLE.name,
-                        attemptAt = System.currentTimeMillis(),
+                        attemptAt = System.currentTimeMillis() + backoffMs,
                         error = result.message
                     )
-                    if (!networkMonitor.isConnected.value) {
-                        break
-                    }
+                    break
                 }
                 is ExecutionResult.PermanentError -> {
                     Log.e(TAG, "Action ${action.id} failed permanently: ${result.message}. Rolling back optimistic state.")
@@ -105,6 +103,7 @@ class OfflineActionDispatcher(
             when (ActionType.valueOf(action.actionType)) {
                 ActionType.MAIL_ACTION -> {
                     val payload = gson.fromJson(action.payloadJson, MailActionPayload::class.java)
+                    val normalizedValue = normalizeActionValue(payload.value)
                     val req = RequestPayload(
                         service = "mail",
                         action = "mail-action",
@@ -113,7 +112,7 @@ class OfflineActionDispatcher(
                         data = mapOf(
                             "id" to payload.mailId,
                             "action" to payload.action,
-                            "value" to payload.value
+                            "value" to normalizedValue
                         )
                     )
                     val resp = api.request(req, object : TypeToken<ApiResponse<Any>>() {})
@@ -153,20 +152,10 @@ class OfflineActionDispatcher(
                     val payload = gson.fromJson(action.payloadJson, SendMailPayload::class.java)
                     val attachesMapped = payload.attachments.map { meta ->
                         val base64 = outboxAttachmentManager.loadAttachmentAsBase64(meta)
+                        require(base64.isNotEmpty()) { "Attachment is empty: ${meta.fileName}" }
                         mapOf("filename" to meta.fileName, "content" to base64)
                     }
-                    val req = RequestPayload(
-                        service = "mail",
-                        action = "message-new",
-                        token = token,
-                        draft = if (payload.isDraft) true else null,
-                        data = mapOf(
-                            "users" to payload.recipients.joinToString(","),
-                            "subject" to payload.subject,
-                            "message" to payload.messageHtml,
-                            "attaches" to attachesMapped
-                        )
-                    )
+                    val req = createSendRequest(payload, token, attachesMapped)
                     val resp = api.request(req, object : TypeToken<ApiResponse<Any>>() {})
                     val outcome = classifyResponse(resp)
                     if (outcome is ExecutionResult.Success) {
@@ -217,7 +206,10 @@ class OfflineActionDispatcher(
             ExecutionResult.Success
         } else {
             val msg = resp.error ?: resp.message ?: "Unknown error"
-            if (msg.contains("HTTP error: 4") || msg.contains("invalid") || msg.contains("denied") || msg.contains("not found")) {
+            val status = resp.httpStatusCode
+            if ((status != null && status in 400..499 && status != 429) ||
+                (status == null && (msg.contains("invalid") || msg.contains("denied") || msg.contains("not found")))
+            ) {
                 ExecutionResult.PermanentError(msg)
             } else {
                 ExecutionResult.RetryableError(msg)
@@ -259,7 +251,7 @@ class OfflineActionDispatcher(
         }
     }
 
-    private fun calculateBackoffMs(retryCount: Int): Long {
+    internal fun calculateBackoffMs(retryCount: Int): Long {
         val baseDelay = 1000L
         val maxDelay = 60_000L
         val exponential = (baseDelay * (1 shl min(retryCount, 6))).coerceAtMost(maxDelay)
@@ -275,5 +267,53 @@ class OfflineActionDispatcher(
 
     companion object {
         private const val TAG = "OfflineDispatcher"
+
+        /**
+         * Gson deserializes untyped numeric JSON values (e.g. a folder id stored in
+         * MailActionPayload.value) as Double. Convert integral values back to Long so the
+         * server receives `"value": 5` instead of `"value": 5.0`.
+         */
+        internal fun normalizeActionValue(value: Any?): Any? = when (value) {
+            is Double -> if (!value.isNaN() && !value.isInfinite() && value % 1.0 == 0.0) value.toLong() else value
+            is Float -> if (!value.isNaN() && !value.isInfinite() && value % 1.0f == 0.0f) value.toLong() else value
+            else -> value
+        }
+
+        internal fun createSendRequest(
+            payload: SendMailPayload,
+            token: String,
+            attachments: List<Map<String, String>>
+        ): RequestPayload {
+            val isReply = payload.replyToMailId != null
+            val cleanFrom = payload.from?.takeIf { it.isNotBlank() }
+            val sendData = buildMap<String, Any?> {
+                put("message", payload.messageHtml)
+                put("attaches", attachments)
+                if (cleanFrom != null) {
+                    put("from", cleanFrom)
+                }
+                if (isReply) {
+                    put("mail_id", payload.replyToMailId)
+                    if (payload.recipients.isNotEmpty()) {
+                        put("users", payload.recipients.joinToString(","))
+                    }
+                    if (payload.subject.isNotBlank()) {
+                        put("subject", payload.subject)
+                    }
+                } else {
+                    put("users", payload.recipients.joinToString(","))
+                    put("subject", payload.subject)
+                }
+            }
+            return RequestPayload(
+                service = "mail",
+                action = if (isReply) "reply-confirm" else "message-new",
+                token = token,
+                params = cleanFrom?.let { mapOf("from" to it) },
+                draft = if (payload.isDraft) true else null,
+                draftId = payload.draftId.takeUnless { payload.isDraft || isReply },
+                data = sendData
+            )
+        }
     }
 }

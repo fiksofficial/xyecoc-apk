@@ -3,6 +3,10 @@ package com.xyecoc.mail.data.api
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -30,6 +34,16 @@ class SanitizingLoggingInterceptorUnitTest {
     }
 
     @Test
+    fun testMailBodyPathTokenRedacted() {
+        val sanitized = ApiLogSanitizer.sanitize(
+            "https://cdn.xyecoc.com/mail/sensitive-token/12345"
+        )
+
+        assertFalse(sanitized.contains("sensitive-token"))
+        assertTrue(sanitized.contains("/mail/[REDACTED]/12345"))
+    }
+
+    @Test
     fun testSensitiveActionsDetected() {
         val interceptor = SanitizingLoggingInterceptor()
         val sensitiveReq = Request.Builder()
@@ -45,5 +59,34 @@ class SanitizingLoggingInterceptorUnitTest {
             .build()
 
         assertFalse(interceptor.isSensitiveRequest(nonSensitiveReq))
+    }
+
+    @Test
+    fun interceptorNeverLogsRequestOrResponseBodies() {
+        val lines = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(SanitizingLoggingInterceptor(isDebug = true, logger = lines::add))
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("""{"email":"private@example.test","two_factor":"secret-seed","refresh_token":"secret-refresh"}""".toResponseBody())
+                    .build()
+            }
+            .build()
+
+        client.newCall(
+            Request.Builder()
+                .url("https://api.xyecoc.com/request")
+                .post("""{"action":"security","password":"secret-password"}""".toRequestBody("application/json".toMediaType()))
+                .build()
+        ).execute().use { }
+
+        assertFalse(lines.joinToString().contains("private@example.test"))
+        assertFalse(lines.joinToString().contains("secret-seed"))
+        assertFalse(lines.joinToString().contains("secret-refresh"))
+        assertFalse(lines.joinToString().contains("secret-password"))
     }
 }

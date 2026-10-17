@@ -135,6 +135,7 @@ class AuthRepository(
         try { com.xyecoc.mail.util.FirebaseUserHelper.unbindUser(XyecocApp.instance, oldEmail) } catch (_: Throwable) {}
         try { com.xyecoc.mail.service.MailForegroundService.stop(XyecocApp.instance) } catch (_: Throwable) {}
         try { com.xyecoc.mail.util.MailAlarmScheduler.cancelAlarm(XyecocApp.instance) } catch (_: Throwable) {}
+        try { com.xyecoc.mail.util.NotificationHelper.clearNotifiedHistory() } catch (_: Throwable) {}
         prefs?.clear()
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
             db?.clearAllTables()
@@ -157,11 +158,49 @@ class MailRepository(
     suspend fun applySocketUpdate(update: ApiResponse<Any>) = withContext(Dispatchers.IO) {
         if (!update.isSuccess() && update.mails == null && update.folders == null && update.tags == null) return@withContext
         update.mails?.let { mails ->
-            val cleaned = mails.map { com.xyecoc.mail.util.CloudflareUtils.cleanMailItem(it, defaultFolder = "inbox") }
+            val cleaned = mails.map {
+                com.xyecoc.mail.util.CloudflareUtils.cleanMailItem(it, defaultFolder = "inbox")
+            }
+            if (prefs?.getNotificationsEnabled() == true) {
+                val knownIds = runCatching { db?.mailDao()?.getMailIdsByFolder("inbox")?.toHashSet() ?: emptySet() }.getOrDefault(emptySet())
+                val maxKnownId = runCatching { db?.mailDao()?.getMaxMailId("inbox") ?: 0L }.getOrDefault(0L)
+                val newUnread = com.xyecoc.mail.util.NotificationHelper.filterNewUnreadMails(
+                    mails = cleaned,
+                    knownIds = knownIds,
+                    maxKnownId = maxKnownId
+                )
+                for (mail in newUnread.take(5)) {
+                    runCatching { com.xyecoc.mail.util.NotificationHelper.showNewMailNotification(XyecocApp.instance, mail) }
+                }
+            }
             db?.mailDao()?.insertMails(cleaned)
         }
         update.folders?.let { db?.folderDao()?.insertFolders(it) }
         update.tags?.let { db?.tagDao()?.insertTags(it) }
+    }
+
+    suspend fun pollFolderWithNotifications(folder: String, searchText: String? = null): ApiResponse<Any> = withContext(Dispatchers.IO) {
+        val shouldCheckNewMails = folder == "inbox" && searchText.isNullOrBlank() && (prefs?.getNotificationsEnabled() == true)
+        val knownIds = if (shouldCheckNewMails) {
+            runCatching { db?.mailDao()?.getMailIdsByFolder("inbox")?.toHashSet() ?: emptySet() }.getOrDefault(emptySet())
+        } else emptySet()
+        val maxKnownId = if (shouldCheckNewMails) {
+            runCatching { db?.mailDao()?.getMaxMailId("inbox") ?: 0L }.getOrDefault(0L)
+        } else 0L
+
+        val response = fetchMails(folder = folder, searchText = searchText)
+
+        if (shouldCheckNewMails && maxKnownId > 0L && response.error == null && response.mails != null) {
+            val newUnread = com.xyecoc.mail.util.NotificationHelper.filterNewUnreadMails(
+                mails = response.mails,
+                knownIds = knownIds,
+                maxKnownId = maxKnownId
+            )
+            for (mail in newUnread.take(5)) {
+                runCatching { com.xyecoc.mail.util.NotificationHelper.showNewMailNotification(XyecocApp.instance, mail) }
+            }
+        }
+        response
     }
 
     fun getLocalMails(folder: String): Flow<List<MailItem>> =
@@ -228,7 +267,7 @@ class MailRepository(
                             if (cleanedMails.isEmpty()) {
                                 if (page == 1 && lastMailId == 0L) {
                                     mailDao.clearFolder(folder)
-                                }
+                                                                }
                             } else {
                                 val fetchedIds = cleanedMails.map { it.id }
                                 val pageSize = try { com.xyecoc.mail.util.RemoteConfigManager.inboxPageSize } catch (_: Exception) { 20 }
@@ -284,7 +323,8 @@ class MailRepository(
         attachments: List<Attachment> = emptyList(),
         isDraft: Boolean = false,
         draftId: Long? = null,
-        replyToMailId: Long? = null
+        replyToMailId: Long? = null,
+        from: String? = null
     ): ApiResponse<Any> = withContext(Dispatchers.IO) {
         val persistedMeta = outboxManager?.persistAttachments(attachments) ?: emptyList()
         val payload = SendMailPayload(
@@ -294,7 +334,8 @@ class MailRepository(
             isDraft = isDraft,
             attachments = persistedMeta,
             draftId = draftId,
-            replyToMailId = replyToMailId
+            replyToMailId = replyToMailId,
+            from = from?.takeIf { it.isNotBlank() }
         )
 
         val actionId = db?.pendingActionDao()?.insertAction(
@@ -316,7 +357,8 @@ class MailRepository(
         attachments: List<Attachment> = emptyList(),
         isDraft: Boolean = false,
         draftId: Long? = null,
-        replyToMailId: Long? = null
+        replyToMailId: Long? = null,
+        from: String? = null
     ): Result<Long> = withContext(Dispatchers.IO) {
         try {
             val persistedMeta = outboxManager?.persistAttachments(attachments) ?: emptyList()
@@ -327,7 +369,8 @@ class MailRepository(
                 isDraft = isDraft,
                 attachments = persistedMeta,
                 draftId = draftId,
-                replyToMailId = replyToMailId
+                replyToMailId = replyToMailId,
+                from = from?.takeIf { it.isNotBlank() }
             )
 
             val actionId = db?.pendingActionDao()?.insertAction(
@@ -352,14 +395,36 @@ class MailRepository(
         val currentMail = db?.mailDao()?.getMailById(mailId)
         val snapshotJson = currentMail?.let { gson.toJson(it) }
 
-        when (action) {
-            "read" -> db?.mailDao()?.updateReadStatus(mailId, (value as? Boolean) ?: true)
-            "delete" -> db?.mailDao()?.deleteMail(mailId)
-            "important" -> db?.mailDao()?.updateImportantStatus(mailId, (value as? Boolean) ?: true)
-            "move-to-folder" -> (value as? String)?.let { db?.mailDao()?.moveToFolder(mailId, it) }
+        val effectiveValue: Any? = when (action) {
+            "read" -> {
+                val isRead = (value as? Boolean) ?: true
+                db?.mailDao()?.updateReadStatus(mailId, isRead)
+                isRead
+            }
+            "delete" -> {
+                db?.mailDao()?.deleteMail(mailId)
+                value
+            }
+            "important" -> {
+                val isImportant = (value as? Boolean) ?: !(currentMail?.important ?: false)
+                db?.mailDao()?.updateImportantStatus(mailId, isImportant)
+                isImportant
+            }
+            "move-to-folder" -> {
+                val targetFolderName = when (value) {
+                    is String -> value.toLongOrNull()?.let { id -> db?.folderDao()?.getFolderById(id)?.name } ?: value
+                    is Number -> db?.folderDao()?.getFolderById(value.toLong())?.name ?: value.toLong().toString()
+                    else -> null
+                }
+                if (!targetFolderName.isNullOrBlank()) {
+                    db?.mailDao()?.moveToFolder(mailId, targetFolderName)
+                }
+                if (value is Number) value.toLong() else value
+            }
+            else -> value
         }
 
-        val payload = MailActionPayload(mailId = mailId, action = action, value = value, folder = folder)
+        val payload = MailActionPayload(mailId = mailId, action = action, value = effectiveValue, folder = folder)
         db?.pendingActionDao()?.insertAction(
             PendingAction(
                 actionType = ActionType.MAIL_ACTION.name,
@@ -566,7 +631,7 @@ class SettingsRepository(
 
     suspend fun setReserveEmail(password: String, reserveEmail: String): ApiResponse<Any> = withContext(Dispatchers.IO) {
         val passwordResponse = checkPassword(password)
-        if (passwordResponse.status != 1) return@withContext passwordResponse
+        if (!passwordResponse.isSuccess()) return@withContext passwordResponse
         val token = prefs?.getToken() ?: ""
         val payload = RequestPayload(
             service = "account",
@@ -612,7 +677,9 @@ class SettingsRepository(
             data = mapOf("name" to name)
         )
         val resp = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
-        fetchFoldersAndTags()
+        if (resp.isSuccess()) {
+            fetchFoldersAndTags()
+        }
         resp
     }
 
@@ -625,7 +692,9 @@ class SettingsRepository(
             data = mapOf("id" to id, "name" to name, "from" to from, "contains" to contains)
         )
         val resp = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
-        fetchFoldersAndTags()
+        if (resp.isSuccess()) {
+            fetchFoldersAndTags()
+        }
         resp
     }
 
@@ -638,7 +707,9 @@ class SettingsRepository(
             data = mapOf("id" to id)
         )
         val resp = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
-        db?.folderDao()?.deleteFolder(id)
+        if (resp.isSuccess()) {
+            db?.folderDao()?.deleteFolder(id)
+        }
         resp
     }
 
@@ -651,7 +722,9 @@ class SettingsRepository(
             data = mapOf("name" to name, "color" to colorHex)
         )
         val resp = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
-        fetchFoldersAndTags()
+        if (resp.isSuccess()) {
+            fetchFoldersAndTags()
+        }
         resp
     }
 
@@ -664,7 +737,9 @@ class SettingsRepository(
             data = mapOf("id" to id, "name" to name, "color" to colorHex, "from" to from, "contains" to contains)
         )
         val resp = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
-        fetchFoldersAndTags()
+        if (resp.isSuccess()) {
+            fetchFoldersAndTags()
+        }
         resp
     }
 
@@ -677,7 +752,9 @@ class SettingsRepository(
             data = mapOf("id" to id)
         )
         val resp = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
-        db?.tagDao()?.deleteTag(id)
+        if (resp.isSuccess()) {
+            db?.tagDao()?.deleteTag(id)
+        }
         resp
     }
 
@@ -707,7 +784,9 @@ class SettingsRepository(
             )
         )
         val resp = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
-        fetchFilters()
+        if (resp.isSuccess()) {
+            fetchFilters()
+        }
         resp
     }
 
@@ -720,7 +799,9 @@ class SettingsRepository(
             data = mapOf("id" to id)
         )
         val resp = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
-        db?.filterDao()?.deleteFilter(id)
+        if (resp.isSuccess()) {
+            db?.filterDao()?.deleteFilter(id)
+        }
         resp
     }
 
@@ -750,7 +831,9 @@ class SettingsRepository(
             )
         )
         val resp = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
-        fetchAddresses()
+        if (resp.isSuccess()) {
+            fetchAddresses()
+        }
         resp
     }
 
@@ -763,7 +846,9 @@ class SettingsRepository(
             data = mapOf("id" to id)
         )
         val resp = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
-        db?.aliasDao()?.deleteAlias(id)
+        if (resp.isSuccess()) {
+            db?.aliasDao()?.deleteAlias(id)
+        }
         resp
     }
 }
@@ -799,7 +884,9 @@ class SupportRepository(
             )
         )
         val resp = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
-        fetchQuestions()
+        if (resp.isSuccess()) {
+            fetchQuestions()
+        }
         resp
     }
 
@@ -812,7 +899,7 @@ class SupportRepository(
             data = mapOf("id" to id, "action" to action)
         )
         val resp = api.request(payload, object : TypeToken<ApiResponse<Any>>() {})
-        if (action == "delete") {
+        if (resp.isSuccess() && action == "delete") {
             db?.feedbackDao()?.deleteFeedback(id)
         }
         resp

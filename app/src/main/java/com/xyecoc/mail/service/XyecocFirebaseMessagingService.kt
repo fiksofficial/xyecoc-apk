@@ -49,17 +49,26 @@ class XyecocFirebaseMessagingService : FirebaseMessagingService() {
             } catch (_: Exception) {}
         }
 
-        val title = remoteMessage.notification?.title
+        val rawTitle = remoteMessage.notification?.title
             ?: remoteMessage.data["title"]
             ?: "Xyecoc Mail"
-        val body = remoteMessage.notification?.body
+        val rawBody = remoteMessage.notification?.body
             ?: remoteMessage.data["body"]
             ?: remoteMessage.data["message"]
             ?: "У вас новое сообщение"
 
+        val title = com.xyecoc.mail.util.CloudflareUtils.cleanText(rawTitle).ifBlank { "Xyecoc Mail" }
+        val body = com.xyecoc.mail.util.CloudflareUtils.cleanText(rawBody).ifBlank { "У вас новое сообщение" }
+
         val mailId = remoteMessage.data["mail_id"]?.toLongOrNull()
             ?: remoteMessage.data["mailId"]?.toLongOrNull()
             ?: remoteMessage.data["id"]?.toLongOrNull()
+
+        // Дедупликация: если это письмо уже показано (WebSocket / опрос), не дублируем уведомление
+        if (mailId != null && mailId > 0L && !com.xyecoc.mail.util.NotificationHelper.markNotified(mailId)) {
+            Log.d(TAG, "Mail $mailId already notified, skipping duplicate FCM notification")
+            return
+        }
 
         showNotification(title, body, mailId)
     }

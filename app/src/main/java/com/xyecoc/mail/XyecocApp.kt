@@ -69,9 +69,16 @@ class XyecocApp : Application(), ImageLoaderFactory {
         // Моментальные уведомления через WebSocket если сокет активен
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
             com.xyecoc.mail.data.api.SocketManager.shared.mailUpdatesFlow.collect { update ->
-                if (update.isSuccess() && update.mails != null) {
-                    val unread = update.mails.filter { !it.read }
-                    for (mail in unread.take(5)) {
+                if (securePrefs.getNotificationsEnabled() && (update.isSuccess() || update.mails != null)) {
+                    val mails = update.mails ?: return@collect
+                    val knownIds = runCatching { database.mailDao().getMailIdsByFolder("inbox").toHashSet() }.getOrDefault(emptySet())
+                    val maxKnownId = runCatching { database.mailDao().getMaxMailId("inbox") ?: 0L }.getOrDefault(0L)
+                    val newUnread = com.xyecoc.mail.util.NotificationHelper.filterNewUnreadMails(
+                        mails = mails,
+                        knownIds = knownIds,
+                        maxKnownId = maxKnownId
+                    )
+                    for (mail in newUnread.take(5)) {
                         com.xyecoc.mail.util.NotificationHelper.showNewMailNotification(instance, mail)
                     }
                 }

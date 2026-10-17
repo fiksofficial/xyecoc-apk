@@ -35,8 +35,9 @@ class OutboxAttachmentManager(private val context: Context) {
 
     suspend fun loadAttachmentAsBase64(meta: OutboxAttachmentMeta): String = withContext(Dispatchers.IO) {
         val file = File(meta.filePath)
-        if (!file.exists()) return@withContext ""
+        require(file.isFile && file.exists()) { "Attachment file is missing: ${meta.fileName}" }
         val bytes = file.readBytes()
+        require(bytes.isNotEmpty()) { "Attachment file is empty: ${meta.fileName}" }
         Base64.encodeToString(bytes, Base64.NO_WRAP)
     }
 

@@ -154,7 +154,10 @@ class InboxViewModel(
         viewModelScope.launch {
             while (isActive) {
                 kotlinx.coroutines.delay(30000L)
-                mailRepo.fetchMails(folder = _currentFolder.value, searchText = _searchQuery.value.ifBlank { null })
+                mailRepo.pollFolderWithNotifications(
+                    folder = _currentFolder.value,
+                    searchText = _searchQuery.value.ifBlank { null }
+                )
             }
         }
 
@@ -206,13 +209,13 @@ class InboxViewModel(
 
     fun toggleImportant(mail: MailItem) {
         viewModelScope.launch {
-            mailRepo.performMailAction(mail.id, "important")
+            mailRepo.performMailAction(mail.id, "important", !mail.important, folder = _currentFolder.value)
         }
     }
 
     fun deleteMail(mailId: Long) {
         viewModelScope.launch {
-            mailRepo.performMailAction(mailId, "delete")
+            mailRepo.performMailAction(mailId, "delete", folder = _currentFolder.value)
         }
     }
 
@@ -283,12 +286,13 @@ class ReaderViewModel(
                     message = cachedMail.message,
                     createdAt = cachedMail.createdAt,
                     read = cachedMail.read,
+                    important = cachedMail.important,
                     attachments = emptyList()
                 )
                 if (!cachedMail.message.isNullOrBlank()) {
                     _htmlContent.value = cachedMail.message
                 } else if (cachedMail.snippet.isNotBlank()) {
-                    _htmlContent.value = "<p style=\"font-family:sans-serif;font-size:16px;color:#333;line-height:1.5;\">${cachedMail.snippet}</p>"
+                    _htmlContent.value = "<p style=\"font-family:sans-serif;font-size:16px;line-height:1.5;\">${cachedMail.snippet}</p>"
                 }
                 withContext(ioDispatcher) {
                     db?.mailDao()?.updateReadStatus(mailId, true) ?: mailRepo.markMailAsRead(mailId)
@@ -310,7 +314,7 @@ class ReaderViewModel(
                     } else if (!details.message.isNullOrBlank()) {
                         details.message
                     } else {
-                        "<p style=\"font-family:sans-serif;font-size:16px;color:#333;line-height:1.5;\">${details.snippet ?: ""}</p>"
+                        "<p style=\"font-family:sans-serif;font-size:16px;line-height:1.5;\">${details.snippet ?: ""}</p>"
                     }
                     withContext(ioDispatcher) {
                         db?.mailDao()?.updateReadStatus(mailId, true) ?: mailRepo.markMailAsRead(mailId)
@@ -358,9 +362,11 @@ class ReaderViewModel(
     }
 
     fun markImportant() {
-        val id = _mailDetails.value?.id ?: return
+        val current = _mailDetails.value ?: return
+        val newImportant = !current.important
+        _mailDetails.value = current.copy(important = newImportant)
         viewModelScope.launch {
-            mailRepo.performMailAction(id, "important")
+            mailRepo.performMailAction(current.id, "important", newImportant)
         }
     }
 
@@ -410,6 +416,7 @@ class ComposeViewModel(
         attachments: List<Attachment> = emptyList(),
         isDraft: Boolean = false,
         replyToMailId: Long? = null,
+        from: String? = null,
         onSuccess: () -> Unit,
         onError: (String) -> Unit
     ) {
@@ -434,7 +441,8 @@ class ComposeViewModel(
                     messageHtml = fullBody,
                     attachments = attachments,
                     isDraft = isDraft,
-                    replyToMailId = replyToMailId
+                    replyToMailId = replyToMailId,
+                    from = from?.takeIf { it.isNotBlank() }
                 )
                 if (resp.isSuccess()) {
                     onSuccess()
@@ -515,7 +523,7 @@ class SettingsViewModel(
                     val profile = results[0] as? ApiResponse<*>
                     if (profile?.isSuccess() == true && (!profile.email.isNullOrBlank() || profile.firstName != null)) {
                         val first = profile.firstName?.takeIf { it != "null" }.orEmpty()
-                        val last = profile.lastName?.takeIf { it != "null" }.orEmpty()
+                        val last = profile.lastName?.takeIf { it != "null" && it != "." }.orEmpty()
                         _profileName.value = "$first $last".trim()
                         _signature.value = profile.signature.orEmpty()
                     }
@@ -527,7 +535,7 @@ class SettingsViewModel(
                             deletedAt = security.deletedAt
                         )
                     }
-                    if (results.none { (it as? ApiResponse<*>)?.isSuccess() == true }) {
+                    if (results.none { (it as? ApiResponse<*>)?.isSuccess() == true } && _statusMessage.value == null) {
                         _statusMessage.value = "Не удалось загрузить настройки. Проверьте соединение и повторите попытку."
                     }
                 } finally {
@@ -604,7 +612,7 @@ class SettingsViewModel(
 
     fun update2fa(password: String, currentCode: String) {
         viewModelScope.launch {
-            val email = XyecocApp.instance.securePrefs.getEmail() ?: ""
+            val email = runCatching { XyecocApp.instance.securePrefs.getEmail() }.getOrNull() ?: ""
             // Call check2fa with removeAuth=false just to verify the code
             val resp = settingsRepo.check2fa(email, password, currentCode, removeAuth = false)
             if (resp.isSuccess()) {
@@ -617,7 +625,7 @@ class SettingsViewModel(
 
     fun enable2fa(password: String, secret: String, code: String) {
         viewModelScope.launch {
-            val email = XyecocApp.instance.securePrefs.getEmail() ?: ""
+            val email = runCatching { XyecocApp.instance.securePrefs.getEmail() }.getOrNull() ?: ""
             val resp = settingsRepo.verifyAndEnable2fa(email, password, secret, code)
             if (resp.isSuccess()) {
                 _statusMessage.value = "Двухфакторная аутентификация успешно подключена!"
@@ -631,7 +639,7 @@ class SettingsViewModel(
 
     fun disable2fa(password: String, code: String) {
         viewModelScope.launch {
-            val email = XyecocApp.instance.securePrefs.getEmail() ?: ""
+            val email = runCatching { XyecocApp.instance.securePrefs.getEmail() }.getOrNull() ?: ""
             val resp = settingsRepo.check2fa(email, password, code, removeAuth = true)
             if (resp.isSuccess()) {
                 _statusMessage.value = "Двухфакторная аутентификация отключена!"
@@ -668,71 +676,111 @@ class SettingsViewModel(
 
     fun createFolder(name: String) {
         viewModelScope.launch {
-            settingsRepo.createFolder(name)
-            _statusMessage.value = "Папка  успешно создана"
+            val resp = settingsRepo.createFolder(name)
+            _statusMessage.value = if (resp.isSuccess()) {
+                "Папка \"$name\" успешно создана"
+            } else {
+                resp.message ?: resp.error ?: "Ошибка создания папки"
+            }
         }
     }
 
     fun editFolder(id: Long, name: String, from: String, contains: String) {
         viewModelScope.launch {
-            settingsRepo.editFolder(id, name, from, contains)
-            _statusMessage.value = "Папка  обновлена"
+            val resp = settingsRepo.editFolder(id, name, from, contains)
+            _statusMessage.value = if (resp.isSuccess()) {
+                "Папка \"$name\" обновлена"
+            } else {
+                resp.message ?: resp.error ?: "Ошибка обновления папки"
+            }
         }
     }
 
     fun deleteFolder(id: Long) {
         viewModelScope.launch {
-            settingsRepo.deleteFolder(id)
-            _statusMessage.value = "Папка удалена"
+            val resp = settingsRepo.deleteFolder(id)
+            _statusMessage.value = if (resp.isSuccess()) {
+                "Папка удалена"
+            } else {
+                resp.message ?: resp.error ?: "Ошибка удаления папки"
+            }
         }
     }
 
     fun createTag(name: String, color: String) {
         viewModelScope.launch {
-            settingsRepo.createTag(name, color)
-            _statusMessage.value = "Тег  успешно создан"
+            val resp = settingsRepo.createTag(name, color)
+            _statusMessage.value = if (resp.isSuccess()) {
+                "Тег \"$name\" успешно создан"
+            } else {
+                resp.message ?: resp.error ?: "Ошибка создания тега"
+            }
         }
     }
 
     fun editTag(id: Long, name: String, color: String, from: String, contains: String) {
         viewModelScope.launch {
-            settingsRepo.editTag(id, name, color, from, contains)
-            _statusMessage.value = "Тег  обновлен"
+            val resp = settingsRepo.editTag(id, name, color, from, contains)
+            _statusMessage.value = if (resp.isSuccess()) {
+                "Тег \"$name\" обновлен"
+            } else {
+                resp.message ?: resp.error ?: "Ошибка обновления тега"
+            }
         }
     }
 
     fun deleteTag(id: Long) {
         viewModelScope.launch {
-            settingsRepo.deleteTag(id)
-            _statusMessage.value = "Тег удален"
+            val resp = settingsRepo.deleteTag(id)
+            _statusMessage.value = if (resp.isSuccess()) {
+                "Тег удален"
+            } else {
+                resp.message ?: resp.error ?: "Ошибка удаления тега"
+            }
         }
     }
 
     fun createFilter(from: String, contains: String, folderId: Long?, action: String) {
         viewModelScope.launch {
-            settingsRepo.createFilter(from, contains, folderId, action)
-            _statusMessage.value = "Правило фильтрации успешно добавлено"
+            val resp = settingsRepo.createFilter(from, contains, folderId, action)
+            _statusMessage.value = if (resp.isSuccess()) {
+                "Правило фильтрации успешно добавлено"
+            } else {
+                resp.message ?: resp.error ?: "Ошибка добавления правила"
+            }
         }
     }
 
     fun deleteFilter(id: Long) {
         viewModelScope.launch {
-            settingsRepo.deleteFilter(id)
-            _statusMessage.value = "Правило фильтрации удалено"
+            val resp = settingsRepo.deleteFilter(id)
+            _statusMessage.value = if (resp.isSuccess()) {
+                "Правило фильтрации удалено"
+            } else {
+                resp.message ?: resp.error ?: "Ошибка удаления правила"
+            }
         }
     }
 
     fun createAlias(email: String) {
         viewModelScope.launch {
-            settingsRepo.createAlias(email)
-            _statusMessage.value = "Алиас  успешно добавлен"
+            val resp = settingsRepo.createAlias(email)
+            _statusMessage.value = if (resp.isSuccess()) {
+                "Алиас \"$email\" успешно добавлен"
+            } else {
+                resp.message ?: resp.error ?: "Ошибка добавления алиаса"
+            }
         }
     }
 
     fun deleteAlias(id: Long) {
         viewModelScope.launch {
-            settingsRepo.deleteAlias(id)
-            _statusMessage.value = "Алиас удален"
+            val resp = settingsRepo.deleteAlias(id)
+            _statusMessage.value = if (resp.isSuccess()) {
+                "Алиас удален"
+            } else {
+                resp.message ?: resp.error ?: "Ошибка удаления алиаса"
+            }
         }
     }
 

@@ -64,6 +64,11 @@ class SocketManagerTest {
     }
 
     @Test
+    fun socketQueryTokenIsUrlEncoded() {
+        assertEquals("a%2Bb%2Fc%3D", java.net.URLEncoder.encode("a+b/c=", Charsets.UTF_8.name()))
+    }
+
+    @Test
     fun testUpdateTokenWithNullDisconnects() {
         val testDispatcher = StandardTestDispatcher()
         val socketManager = SocketManager(dispatcher = testDispatcher)

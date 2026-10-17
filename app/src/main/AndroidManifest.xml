@@ -76,8 +76,7 @@
         </receiver>
         <service
             android:name=".service.MailForegroundService"
-            android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:exported="false" />
 
         <!-- Firebase Cloud Messaging -->
         <service

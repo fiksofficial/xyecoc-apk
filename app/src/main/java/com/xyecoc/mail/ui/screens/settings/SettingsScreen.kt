@@ -68,6 +68,7 @@ fun SettingsScreen(
         }
     }
     val statusMsg by viewModel.statusMessage.collectAsStateWithLifecycle()
+    val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(statusMsg) {
@@ -109,7 +110,12 @@ fun SettingsScreen(
                 }
             }
 
-            tabs.getOrNull(selectedTab.coerceIn(0, tabs.lastIndex))?.second?.invoke()
+            Box(modifier = Modifier.fillMaxSize()) {
+                tabs.getOrNull(selectedTab.coerceIn(0, tabs.lastIndex))?.second?.invoke()
+                if (isLoading) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter))
+                }
+            }
         }
     }
 }
@@ -127,7 +133,7 @@ fun ProfileTab(viewModel: SettingsViewModel, onLoggedOut: () -> Unit) {
     var selectedAvatarProvider by remember { mutableStateOf(XyecocApp.instance.securePrefs.getAvatarProvider()) }
 
     LaunchedEffect(profileName) {
-        val parts = profileName.split(" ")
+        val parts = profileName.trim().split(Regex("\\s+"), limit = 2)
         firstName = parts.getOrNull(0) ?: ""
         lastName = parts.getOrNull(1) ?: ""
     }
@@ -274,6 +280,11 @@ fun SecurityTab(viewModel: SettingsViewModel) {
     val context = LocalContext.current
     val secInfo by viewModel.securityInfo.collectAsStateWithLifecycle()
     val qrData by viewModel.qrData.collectAsStateWithLifecycle()
+    val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshSecurity()
+    }
 
     var oldPass by remember { mutableStateOf("") }
     var newPass by remember { mutableStateOf("") }
@@ -290,6 +301,16 @@ fun SecurityTab(viewModel: SettingsViewModel) {
             .padding(16.dp)
             .verticalScroll(rememberScrollState())
     ) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (isLoading) {
+                LinearProgressIndicator(modifier = Modifier.weight(1f))
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
+            }
+            IconButton(onClick = viewModel::refreshSecurity, enabled = !isLoading) {
+                Icon(Icons.Default.Refresh, contentDescription = "Обновить безопасность")
+            }
+        }
         Text("Смена пароля", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Spacer(modifier = Modifier.height(12.dp))
 
@@ -1227,4 +1248,3 @@ fun NotificationsTab() {
         }
     }
 }
-

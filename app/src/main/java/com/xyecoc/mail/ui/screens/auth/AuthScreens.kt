@@ -1,6 +1,7 @@
 package com.xyecoc.mail.ui.screens.auth
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -425,8 +426,8 @@ fun ForgotPasswordScreen(
     viewModel: AuthViewModel = viewModel()
 ) {
     var email by remember { mutableStateOf("") }
-    var reserveEmail by remember { mutableStateOf("") }
-    var supportMsg by remember { mutableStateOf("") }
+    var useReserveEmail by remember { mutableStateOf(false) }
+    var contactSupport by remember { mutableStateOf(false) }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     Scaffold(
@@ -463,43 +464,50 @@ fun ForgotPasswordScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            OutlinedTextField(
-                value = reserveEmail,
-                onValueChange = { reserveEmail = it },
-                label = { Text("Резервный email (если привязан)") },
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Email,
-                    imeAction = ImeAction.Next
-                ),
-                singleLine = true,
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .autofillField(
-                        autofillTypes = listOf(AutofillType.EmailAddress)
-                    ) { reserveEmail = it },
-                shape = RoundedCornerShape(12.dp)
-            )
+                    .toggleable(value = useReserveEmail, onValueChange = { useReserveEmail = it })
+                    .padding(vertical = 8.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+            ) {
+                androidx.compose.material3.Checkbox(
+                    checked = useReserveEmail,
+                    onCheckedChange = { useReserveEmail = it }
+                )
+                Text("Восстановить через привязанный резервный email")
+            }
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            OutlinedTextField(
-                value = supportMsg,
-                onValueChange = { supportMsg = it },
-                label = { Text("Комментарий для поддержки") },
-                minLines = 3,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp)
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .toggleable(value = contactSupport, onValueChange = { contactSupport = it })
+                    .padding(vertical = 8.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+            ) {
+                androidx.compose.material3.Checkbox(
+                    checked = contactSupport,
+                    onCheckedChange = { contactSupport = it }
+                )
+                Text("Обратиться в поддержку")
+            }
 
             Spacer(modifier = Modifier.height(24.dp))
 
             Button(
-                onClick = { viewModel.forgotPassword(email, reserveEmail, supportMsg) },
+                onClick = { viewModel.forgotPassword(email, useReserveEmail, contactSupport) },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
                 shape = RoundedCornerShape(12.dp),
-                enabled = email.isNotBlank() && uiState !is AuthUiState.Loading
+                enabled = email.isNotBlank() && (useReserveEmail || contactSupport) && uiState !is AuthUiState.Loading
             ) {
                 Text("Отправить запрос")
+            }
+
+            if (!useReserveEmail && !contactSupport) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text("Выберите способ восстановления пароля", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
             if (uiState is AuthUiState.MessageSent) {
