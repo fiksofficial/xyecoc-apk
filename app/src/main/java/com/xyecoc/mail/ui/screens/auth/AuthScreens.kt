@@ -23,9 +23,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xyecoc.mail.ui.viewmodel.AuthUiState
 import com.xyecoc.mail.ui.viewmodel.AuthViewModel
 
-import androidx.compose.ui.autofill.AutofillType
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.platform.LocalAutofillManager
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
-import com.xyecoc.mail.util.autofillField
 import com.xyecoc.mail.util.AutofillUtils
 import com.xyecoc.mail.util.GooglePasswordManagerHelper
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -40,6 +42,7 @@ fun LoginScreen(
     viewModel: AuthViewModel = viewModel()
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val autofillManager = LocalAutofillManager.current
     val scope = rememberCoroutineScope()
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -47,7 +50,7 @@ fun LoginScreen(
 
     val requestGoogleAutofill = {
         scope.launch {
-            val creds = GooglePasswordManagerHelper.getCredentials(context)
+            val creds = GooglePasswordManagerHelper.getCredentials(context, autoSelect = false)
             if (creds != null) {
                 email = creds.first
                 password = creds.second
@@ -59,7 +62,7 @@ fun LoginScreen(
     LaunchedEffect(Unit) {
         if (!autoPromptAttempted && email.isBlank()) {
             autoPromptAttempted = true
-            val creds = GooglePasswordManagerHelper.getCredentials(context)
+            val creds = GooglePasswordManagerHelper.getCredentials(context, autoSelect = true)
             if (creds != null) {
                 email = creds.first
                 password = creds.second
@@ -70,6 +73,7 @@ fun LoginScreen(
     LaunchedEffect(uiState) {
         when (val state = uiState) {
             is AuthUiState.Success -> {
+                autofillManager?.commit()
                 AutofillUtils.commit(context)
                 scope.launch {
                     try {
@@ -119,9 +123,9 @@ fun LoginScreen(
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .autofillField(
-                        autofillTypes = listOf(AutofillType.Username, AutofillType.EmailAddress)
-                    ) { email = it },
+                    .semantics {
+                        contentType = ContentType.Username + ContentType.EmailAddress
+                    },
                 shape = RoundedCornerShape(12.dp)
             )
 
@@ -149,9 +153,9 @@ fun LoginScreen(
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .autofillField(
-                        autofillTypes = listOf(AutofillType.Password)
-                    ) { password = it },
+                    .semantics {
+                        contentType = ContentType.Password
+                    },
                 shape = RoundedCornerShape(12.dp)
             )
 
@@ -244,10 +248,12 @@ fun RegisterScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     val context = androidx.compose.ui.platform.LocalContext.current
+    val autofillManager = LocalAutofillManager.current
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(uiState) {
         if (uiState is AuthUiState.Success) {
+            autofillManager?.commit()
             AutofillUtils.commit(context)
             val fullEmail = "$emailPrefix@xyecoc.com"
             scope.launch {
@@ -290,10 +296,8 @@ fun RegisterScreen(
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .autofillField(
-                        autofillTypes = listOf(AutofillType.NewUsername, AutofillType.Username)
-                    ) {
-                        emailPrefix = it.removeSuffix("@xyecoc.com").filter { char -> char.isLetterOrDigit() || char == '.' }
+                    .semantics {
+                        contentType = ContentType.NewUsername + ContentType.Username
                     },
                 shape = RoundedCornerShape(12.dp)
             )
@@ -312,9 +316,9 @@ fun RegisterScreen(
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .autofillField(
-                        autofillTypes = listOf(AutofillType.NewPassword, AutofillType.Password)
-                    ) { password = it },
+                    .semantics {
+                        contentType = ContentType.NewPassword
+                    },
                 shape = RoundedCornerShape(12.dp)
             )
 
@@ -332,9 +336,9 @@ fun RegisterScreen(
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .autofillField(
-                        autofillTypes = listOf(AutofillType.NewPassword, AutofillType.Password)
-                    ) { passwordRepeat = it },
+                    .semantics {
+                        contentType = ContentType.NewPassword
+                    },
                 shape = RoundedCornerShape(12.dp)
             )
 
@@ -423,10 +427,12 @@ fun TwoFactorScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     val context = androidx.compose.ui.platform.LocalContext.current
+    val autofillManager = LocalAutofillManager.current
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(uiState) {
         if (uiState is AuthUiState.Success) {
+            autofillManager?.commit()
             AutofillUtils.commit(context)
             scope.launch {
                 try {
@@ -473,9 +479,9 @@ fun TwoFactorScreen(
             ),
             modifier = Modifier
                 .fillMaxWidth()
-                .autofillField(
-                    autofillTypes = listOf(AutofillType.SmsOtpCode)
-                ) { code = it },
+                .semantics {
+                    contentType = ContentType.SmsOtpCode
+                },
             shape = RoundedCornerShape(12.dp)
         )
 
@@ -540,9 +546,9 @@ fun ForgotPasswordScreen(
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .autofillField(
-                        autofillTypes = listOf(AutofillType.EmailAddress, AutofillType.Username)
-                    ) { email = it },
+                    .semantics {
+                        contentType = ContentType.EmailAddress + ContentType.Username
+                    },
                 shape = RoundedCornerShape(12.dp)
             )
 

@@ -3,51 +3,19 @@ package com.xyecoc.mail.util
 import android.content.Context
 import android.os.Build
 import android.view.autofill.AutofillManager
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.remember
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.autofill.AutofillNode
-import androidx.compose.ui.autofill.AutofillType
-import androidx.compose.ui.composed
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalAutofill
-import androidx.compose.ui.platform.LocalAutofillTree
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
 
-@OptIn(ExperimentalComposeUiApi::class)
-fun Modifier.autofillField(
-    autofillTypes: List<AutofillType>,
-    onFill: (String) -> Unit
-): Modifier = composed {
-    val autofill = LocalAutofill.current
-    val autofillTree = LocalAutofillTree.current
-    val autofillNode = remember {
-        AutofillNode(onFill = onFill, autofillTypes = autofillTypes)
+/**
+ * Семантический модификатор для привязки полей ввода к системному автозаполнению Android
+ * и Google Менеджеру паролей (Compose 1.8+).
+ */
+fun Modifier.autofillContentType(contentType: ContentType): Modifier =
+    this.semantics {
+        this.contentType = contentType
     }
-
-    DisposableEffect(autofillNode) {
-        autofillTree += autofillNode
-        onDispose {
-            // Node registered
-        }
-    }
-
-    this
-        .onGloballyPositioned { coordinates ->
-            autofillNode.boundingBox = coordinates.boundsInWindow()
-        }
-        .onFocusChanged { focusState ->
-            autofill?.run {
-                if (focusState.isFocused) {
-                    requestAutofillForNode(autofillNode)
-                } else {
-                    cancelAutofillForNode(autofillNode)
-                }
-            }
-        }
-}
 
 object AutofillUtils {
     fun commit(context: Context) {

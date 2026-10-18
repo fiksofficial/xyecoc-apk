@@ -35,8 +35,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.autofill.AutofillType
-import com.xyecoc.mail.util.autofillField
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
 import com.xyecoc.mail.util.AutofillUtils
 import com.xyecoc.mail.ui.components.PermissionUtils
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -328,9 +329,9 @@ fun SecurityTab(viewModel: SettingsViewModel) {
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
-                .autofillField(
-                    autofillTypes = listOf(AutofillType.Password)
-                ) { oldPass = it },
+                .semantics {
+                    contentType = ContentType.Password
+                },
             shape = RoundedCornerShape(12.dp)
         )
 
@@ -348,9 +349,9 @@ fun SecurityTab(viewModel: SettingsViewModel) {
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
-                .autofillField(
-                    autofillTypes = listOf(AutofillType.NewPassword, AutofillType.Password)
-                ) { newPass = it },
+                .semantics {
+                    contentType = ContentType.NewPassword
+                },
             shape = RoundedCornerShape(12.dp)
         )
 

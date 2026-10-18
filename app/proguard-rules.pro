@@ -75,10 +75,20 @@
 -dontwarn androidx.media3.**
 
 # -----------------------------------------------------------------------------
-# Android Logging Optimization (Strip debug/verbose logs in release)
+# Google Credential Manager (Google Password Manager & Passkeys)
+# -----------------------------------------------------------------------------
+-keep class androidx.credentials.** { *; }
+-dontwarn androidx.credentials.**
+-keep class com.google.android.gms.auth.api.identity.** { *; }
+-dontwarn com.google.android.gms.auth.api.identity.**
+-keep class com.google.android.libraries.identity.** { *; }
+-dontwarn com.google.android.libraries.identity.**
+
+# -----------------------------------------------------------------------------
+# Android Logging Optimization (Strip verbose logs in release)
 # -----------------------------------------------------------------------------
 -assumenosideeffects class android.util.Log {
     public static boolean isLoggable(java.lang.String, int);
     public static int v(...);
-    public static int d(...);
 }
+
