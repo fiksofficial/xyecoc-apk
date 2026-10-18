@@ -381,4 +381,126 @@ class CloudflareUtilsUnitTest {
         assertNull(CloudflareUtils.extractAndDecodeEmail("https://xyecoc.com/about"))
         assertNull(CloudflareUtils.extractAndDecodeEmail("email-protection#invalid"))
     }
+
+    @Test
+    fun testMaskedEmailPlaceholderInTagDecodesToFullEmail() {
+        val email = "fiks@xyecoc.com"
+        val hex = encodeEmail(email, 0x3d)
+
+        // 1. Span with data-cfemail and masked inner text "f**s@xyecoc.com"
+        val spanHtml = """<span class="__cf_email__" data-cfemail="$hex">f**s@xyecoc.com</span>"""
+        assertEquals(email, CloudflareUtils.cleanText(spanHtml))
+        assertEquals("""<a href="mailto:$email">$email</a>""", CloudflareUtils.cleanHtml(spanHtml))
+
+        // 2. Anchor with href="...email-protection#HEX" and masked inner text "f****s@xyecoc.com"
+        val aHrefHtml = """<a href="/cdn-cgi/l/email-protection#$hex">f****s@xyecoc.com</a>"""
+        assertEquals(email, CloudflareUtils.cleanText(aHrefHtml))
+        assertEquals("""<a href="mailto:$email">$email</a>""", CloudflareUtils.cleanHtml(aHrefHtml))
+
+        // 3. Anchor with data-cfemail and masked inner text
+        val aDataHtml = """<a data-cfemail="$hex">f**s@xyecoc.com</a>"""
+        assertEquals(email, CloudflareUtils.cleanText(aDataHtml))
+        assertEquals("""<a href="mailto:$email">$email</a>""", CloudflareUtils.cleanHtml(aDataHtml))
+
+        // 4. Div / generic tag with data-cfemail and masked inner text
+        val divHtml = """<div class="__cf_email__" data-cfemail="$hex">f**s@xyecoc.com</div>"""
+        assertEquals(email, CloudflareUtils.cleanText(divHtml))
+        assertEquals("""<a href="mailto:$email">$email</a>""", CloudflareUtils.cleanHtml(divHtml))
+
+        // 5. Preserves legitimate custom button text while decoding href
+        val buttonHtml = """<a href="/cdn-cgi/l/email-protection#$hex" class="btn">Напишите нам</a>"""
+        val cleanedButton = CloudflareUtils.cleanHtml(buttonHtml)
+        assertTrue(cleanedButton.contains("href=\"mailto:$email\""))
+        assertTrue(cleanedButton.contains(">Напишите нам</a>"))
+    }
+
+    @Test
+    fun testMatchesMaskedAndUnmaskText() {
+        val realEmail = "fiks@xyecoc.com"
+
+        // Masked patterns matching fiks@xyecoc.com
+        assertTrue(CloudflareUtils.matchesMasked("f**s@xyecoc.com", realEmail))
+        assertTrue(CloudflareUtils.matchesMasked("f****s@xyecoc.com", realEmail))
+        assertTrue(CloudflareUtils.matchesMasked("f*s@xyecoc.com", realEmail))
+        assertTrue(CloudflareUtils.matchesMasked("***@xyecoc.com", realEmail))
+        assertTrue(CloudflareUtils.matchesMasked("f**s", "fiks"))
+
+        // Non-matching
+        assertFalse(CloudflareUtils.matchesMasked("other@xyecoc.com", realEmail))
+        assertFalse(CloudflareUtils.matchesMasked("f**s@other.com", realEmail))
+        assertFalse(CloudflareUtils.matchesMasked("a**z@xyecoc.com", realEmail))
+
+        // unmaskText
+        val textWithMasked = "Пожалуйста, подтвердите почту f**s@xyecoc.com в аккаунте."
+        val unmasked = CloudflareUtils.unmaskText(textWithMasked, listOf(realEmail))
+        assertEquals("Пожалуйста, подтвердите почту $realEmail в аккаунте.", unmasked)
+    }
+
+    @Test
+    fun testExtractEmailFromJwt() {
+        // Valid JWT with payload: {"email":"fiks@xyecoc.com","user_id":123}
+        val header = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("""{"alg":"HS256","typ":"JWT"}""".toByteArray())
+        val payloadEmail = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("""{"email":"fiks@xyecoc.com","user_id":123}""".toByteArray())
+        val jwt1 = "$header.$payloadEmail.fake_signature"
+        assertEquals("fiks@xyecoc.com", CloudflareUtils.extractEmailFromJwt(jwt1))
+
+        // JWT with payload: {"username":"fiks"}
+        val payloadUser = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("""{"username":"fiks"}""".toByteArray())
+        val jwt2 = "$header.$payloadUser.fake_signature"
+        assertEquals("fiks@xyecoc.com", CloudflareUtils.extractEmailFromJwt(jwt2))
+
+        // Invalid JWT
+        assertNull(CloudflareUtils.extractEmailFromJwt(null))
+        assertNull(CloudflareUtils.extractEmailFromJwt(""))
+        assertNull(CloudflareUtils.extractEmailFromJwt("not.a.jwt"))
+    }
+
+    @Test
+    fun testDisplayNamePrioritizesUnmaskedEmailOverMaskedName() {
+        val mail = MailItem(
+            id = 1L,
+            fromName = "f**s@xyecoc.com",
+            fromEmail = "fiks@xyecoc.com",
+            sender = "f**s@xyecoc.com"
+        )
+        assertEquals("fiks@xyecoc.com", mail.getDisplayName())
+
+        val preview = MailPreview(
+            id = 2L,
+            fromName = "f**s@xyecoc.com",
+            fromEmail = "fiks@xyecoc.com"
+        )
+        assertEquals("fiks@xyecoc.com", preview.getDisplayName())
+
+        val details = MailDetails(
+            id = 3L,
+            fromName = "f**s@xyecoc.com",
+            fromEmail = "fiks@xyecoc.com"
+        )
+        assertEquals("fiks@xyecoc.com", details.getDisplayName())
+    }
+
+    @Test
+    fun testCleanMailItemUnmasksFields() {
+        val email = "fiks@xyecoc.com"
+        val hex = encodeEmail(email, 0x1f)
+
+        val item = MailItem(
+            id = 10L,
+            subject = "Тема для f**s@xyecoc.com",
+            snippet = "Текст для f**s@xyecoc.com",
+            fromName = "f**s@xyecoc.com",
+            fromEmail = hex,
+            sender = hex,
+            to = "f**s@xyecoc.com"
+        )
+
+        val cleaned = CloudflareUtils.cleanMailItem(item)
+        assertEquals(email, cleaned.fromEmail)
+        assertEquals(email, cleaned.sender)
+        assertEquals(email, cleaned.fromName)
+        assertEquals(email, cleaned.to)
+        assertEquals("Тема для $email", cleaned.subject)
+        assertEquals("Текст для $email", cleaned.snippet)
+    }
 }

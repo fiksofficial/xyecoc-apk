@@ -31,6 +31,11 @@ object CloudflareUtils {
         RegexOption.IGNORE_CASE
     )
 
+    private val CF_ANY_TAG_DATA_CFEMAIL_REGEX = Regex(
+        """<(?!a\b)(?<tag>[a-zA-Z0-9]+)\b(?<pre>[^>]*)data-cfemail=(?<quote>["']?)(?<hex>[0-9a-fA-F]+)\k<quote>(?<post>[^>]*)>(?<inner>[\s\S]*?)<\/\k<tag>>""",
+        RegexOption.IGNORE_CASE
+    )
+
     private val STANDALONE_HREF_REGEX = Regex(
         """(?:https?://[^"'\s<>]+)?(?:/cdn-cgi/l/email-protection|email-protection)[^"'#\s<>]*#(?<hex>[0-9a-fA-F]+)""",
         RegexOption.IGNORE_CASE
@@ -104,10 +109,10 @@ object CloudflareUtils {
     }
 
     /**
-     * Checks if inner content represents an obfuscated placeholder string.
-     * Preserves images or custom non-placeholder text.
+     * Checks if inner content represents an obfuscated placeholder string or masked email.
+     * Preserves images or custom non-placeholder text (e.g. "Support Team", "Click here").
      */
-    fun isPlaceholder(content: String): Boolean {
+    fun isPlaceholder(content: String, decodedEmail: String? = null): Boolean {
         val trimmed = content.trim()
         if (trimmed.isEmpty()) return true
         if (trimmed.contains("<img", ignoreCase = true) || trimmed.contains("<svg", ignoreCase = true)) {
@@ -115,11 +120,186 @@ object CloudflareUtils {
         }
         val textOnly = trimmed.replace(Regex("<[^>]*>"), "").trim()
         if (textOnly.isEmpty()) return true
+
+        // 1. Cloudflare standard placeholder tokens
+        if (textOnly.contains("[email", ignoreCase = true) ||
+            textOnly.contains("email-protection", ignoreCase = true) ||
+            textOnly.contains("protected]", ignoreCase = true) ||
+            textOnly.contains("__cf_email__", ignoreCase = true)
+        ) {
+            return true
+        }
+
+        // 2. Any string containing asterisks is a masked placeholder (e.g. f**s@xyecoc.com, ***, f*s)
+        if (textOnly.contains('*')) {
+            return true
+        }
+
+        // 3. If decodedEmail is supplied, check if textOnly is an email representation
+        if (decodedEmail != null) {
+            val cleanDecoded = decodedEmail.trim()
+            if (textOnly.equals(cleanDecoded, ignoreCase = true)) return true
+
+            // If text contains '@', it is an email display token that should be replaced with the unmasked email
+            if (textOnly.contains('@')) {
+                return true
+            }
+
+            if (matchesMasked(masked = textOnly, target = cleanDecoded)) {
+                return true
+            }
+        } else {
+            // Without decodedEmail, if text contains @ and no spaces, it is an email token
+            if (textOnly.contains('@') && !textOnly.contains(' ')) {
+                return true
+            }
+        }
+
         val placeholderPattern = Regex(
             """^\[email(?:&#160;|&nbsp;|&#xA0;|&#xa0;|\u00a0|\s)?protected\]$""",
             RegexOption.IGNORE_CASE
         )
         return placeholderPattern.matches(textOnly)
+    }
+
+    /**
+     * Checks if a masked string (e.g. "f**s@xyecoc.com" or "f**s") matches a candidate target.
+     */
+    fun matchesMasked(masked: String?, target: String?): Boolean {
+        if (masked.isNullOrBlank() || target.isNullOrBlank()) return false
+        val m = masked.trim().lowercase()
+        val t = target.trim().lowercase()
+        if (m == t) return true
+        if (!m.contains('*')) return false
+
+        val mAt = m.indexOf('@')
+        val tAt = t.indexOf('@')
+
+        if (mAt > 0 && tAt > 0) {
+            val mDomain = m.substring(mAt + 1)
+            val tDomain = t.substring(tAt + 1)
+            if (mDomain != tDomain) return false
+
+            val mLocal = m.substring(0, mAt)
+            val tLocal = t.substring(0, tAt)
+            return matchesMaskedPattern(mLocal, tLocal)
+        }
+
+        if (mAt < 0 && tAt < 0) {
+            return matchesMaskedPattern(m, t)
+        }
+
+        return false
+    }
+
+    private fun matchesMaskedPattern(masked: String, target: String): Boolean {
+        val pattern = buildString {
+            append("^")
+            var inWildcard = false
+            for (ch in masked) {
+                if (ch == '*') {
+                    if (!inWildcard) {
+                        append(".*")
+                        inWildcard = true
+                    }
+                } else {
+                    inWildcard = false
+                    append(Regex.escape(ch.toString()))
+                }
+            }
+            append("$")
+        }
+        return Regex(pattern).matches(target)
+    }
+
+    /**
+     * Replaces masked email patterns (like f**s@xyecoc.com) with known real email addresses.
+     */
+    fun unmaskText(text: String?, knownEmails: Collection<String>? = null): String {
+        if (text.isNullOrBlank()) return ""
+        if (!text.contains('*')) return text
+
+        val candidates = mutableSetOf<String>()
+        if (knownEmails != null) {
+            for (e in knownEmails) {
+                val clean = e.trim()
+                if (clean.isNotBlank() && !clean.contains('*')) {
+                    candidates.add(clean)
+                }
+            }
+        }
+        try {
+            val userEmail = com.xyecoc.mail.XyecocApp.instance.securePrefs.getEmail()
+            if (!userEmail.isNullOrBlank() && !userEmail.contains('*')) {
+                candidates.add(userEmail.trim())
+            }
+        } catch (_: Throwable) {}
+
+        if (candidates.isEmpty()) return text
+
+        val maskedEmailRegex = Regex("""\b([a-zA-Z0-9._%+-]*\*[a-zA-Z0-9._%*+-]*)@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b""")
+        var result = maskedEmailRegex.replace(text) { match ->
+            val masked = match.value
+            val matchFound = candidates.firstOrNull { matchesMasked(masked, it) }
+            matchFound ?: masked
+        }
+
+        for (c in candidates) {
+            val local = c.substringBefore('@')
+            if (matchesMasked(result, local)) {
+                result = local
+                break
+            }
+        }
+
+        return result
+    }
+
+    /**
+     * Decodes email from a JWT token payload.
+     */
+    fun extractEmailFromJwt(token: String?): String? {
+        if (token.isNullOrBlank()) return null
+        val parts = token.split('.')
+        if (parts.size < 2) return null
+        return try {
+            val payload = parts[1]
+            val decodedBytes = try {
+                java.util.Base64.getUrlDecoder().decode(payload)
+            } catch (_: Throwable) {
+                val cleanPayload = payload.replace('-', '+').replace('_', '/')
+                val padded = when (cleanPayload.length % 4) {
+                    2 -> "$cleanPayload=="
+                    3 -> "$cleanPayload="
+                    else -> cleanPayload
+                }
+                try {
+                    java.util.Base64.getDecoder().decode(padded)
+                } catch (_: Throwable) {
+                    android.util.Base64.decode(padded, android.util.Base64.DEFAULT)
+                }
+            }
+            val jsonStr = String(decodedBytes, Charsets.UTF_8)
+            val emailRegex = Regex(""""(?:email|sub|username|user)"\s*:\s*"([^"]+)"""", RegexOption.IGNORE_CASE)
+            val matches = emailRegex.findAll(jsonStr)
+            for (m in matches) {
+                val candidate = m.groupValues[1]
+                if (candidate.contains('@') && !candidate.contains('*')) {
+                    return candidate.trim()
+                }
+            }
+            val usernameRegex = Regex(""""(?:username|user|email|sub)"\s*:\s*"([a-zA-Z0-9._-]+)"""", RegexOption.IGNORE_CASE)
+            val userMatch = usernameRegex.find(jsonStr)
+            if (userMatch != null) {
+                val user = userMatch.groupValues[1]
+                if (!user.contains('@') && !user.contains('*')) {
+                    return "$user@xyecoc.com"
+                }
+            }
+            null
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     /**
@@ -146,7 +326,7 @@ object CloudflareUtils {
             val email = decodeEmail(hex)
             if (email != null) {
                 val inner = match.groups["inner"]?.value.orEmpty()
-                if (isPlaceholder(inner)) email else inner
+                if (isPlaceholder(inner, email)) email else inner
             } else {
                 match.value
             }
@@ -158,19 +338,19 @@ object CloudflareUtils {
             val email = decodeEmail(hex)
             if (email != null) {
                 val inner = match.groups["inner"]?.value.orEmpty()
-                if (isPlaceholder(inner)) email else inner
+                if (isPlaceholder(inner, email)) email else inner
             } else {
                 match.value
             }
         }
 
-        // 5. Decode <span ... data-cfemail="HEX" ...>inner</span>
-        result = CF_SPAN_DATA_REGEX.replace(result) { match ->
+        // 5. Decode any other tag with data-cfemail (span, div, font, etc.)
+        result = CF_ANY_TAG_DATA_CFEMAIL_REGEX.replace(result) { match ->
             val hex = match.groups["hex"]?.value.orEmpty()
             val email = decodeEmail(hex)
             if (email != null) {
                 val inner = match.groups["inner"]?.value.orEmpty()
-                if (isPlaceholder(inner)) email else inner
+                if (isPlaceholder(inner, email)) email else inner
             } else {
                 match.value
             }
@@ -192,14 +372,19 @@ object CloudflareUtils {
         result = removeUnlinkedPlaceholders(result)
 
         // Normalize whitespace while preserving line breaks
-        return result.replace(Regex("""[^\S\r\n]{2,}"""), " ").trim()
+        result = result.replace(Regex("""[^\S\r\n]{2,}"""), " ").trim()
+
+        // 9. Unmask any remaining masked emails using known email
+        result = unmaskText(result)
+
+        return result
     }
 
     /**
      * Cleans an HTML document or snippet from Cloudflare obfuscation:
      * - Preserves anchor attributes (class, id, style) and custom link text
      * - Replaces placeholder link text with the decoded email address
-     * - Converts protected spans into clickable mailto: links
+     * - Converts protected tags into clickable mailto: links
      * - Removes Cloudflare email-decode / email-protection script tags
      * - Strips any remaining unlinked [email protected] without leaving blank gaps or breaking surrounding markup
      */
@@ -209,7 +394,8 @@ object CloudflareUtils {
             !html.contains("email-decode", ignoreCase = true) &&
             !html.contains("__cf_email__", ignoreCase = true) &&
             !html.contains("data-cfemail", ignoreCase = true) &&
-            !html.contains("[email", ignoreCase = true)
+            !html.contains("[email", ignoreCase = true) &&
+            !html.contains('*')
         ) {
             return html
         }
@@ -229,7 +415,7 @@ object CloudflareUtils {
                 val inner = match.groups["inner"]?.value.orEmpty()
                 val attrs = cleanAnchorAttributes(pre, post)
                 val attrsStr = if (attrs.isNotBlank()) " $attrs" else ""
-                val displayText = if (isPlaceholder(inner)) email else inner
+                val displayText = if (isPlaceholder(inner, email)) email else inner
                 """<a$attrsStr href="mailto:$email">$displayText</a>"""
             } else {
                 match.value
@@ -244,20 +430,20 @@ object CloudflareUtils {
                 val pre = match.groups["pre"]?.value.orEmpty()
                 val post = match.groups["post"]?.value.orEmpty()
                 val inner = match.groups["inner"]?.value.orEmpty()
-                val displayText = if (isPlaceholder(inner)) email else inner
+                val displayText = if (isPlaceholder(inner, email)) email else inner
                 """<a${pre}href="mailto:$email"${post}>$displayText</a>"""
             } else {
                 match.value
             }
         }
 
-        // 4. Replace <span ... data-cfemail="HEX" ...>inner</span>
-        result = CF_SPAN_DATA_REGEX.replace(result) { match ->
+        // 4. Replace any other tag (span, div, font, b, etc.) with data-cfemail
+        result = CF_ANY_TAG_DATA_CFEMAIL_REGEX.replace(result) { match ->
             val hex = match.groups["hex"]?.value.orEmpty()
             val email = decodeEmail(hex)
             if (email != null) {
                 val inner = match.groups["inner"]?.value.orEmpty()
-                val displayText = if (isPlaceholder(inner)) email else inner
+                val displayText = if (isPlaceholder(inner, email)) email else inner
                 """<a href="mailto:$email">$displayText</a>"""
             } else {
                 match.value
@@ -273,6 +459,9 @@ object CloudflareUtils {
 
         // 6. Remove any remaining unlinked [email protected] placeholders
         result = removeUnlinkedPlaceholders(result)
+
+        // 7. Unmask any plain masked emails in the HTML if known email matches
+        result = unmaskText(result)
 
         return result
     }
@@ -346,13 +535,33 @@ object CloudflareUtils {
      */
     @Suppress("USELESS_ELVIS")
     fun cleanMailItem(mail: MailItem, defaultFolder: String? = null): MailItem {
+        val cleanedFromEmail = cleanText(mail.fromEmail)
+        val cleanedSender = cleanText(mail.sender)
+        val cleanedTo = cleanText(mail.to)
+
+        val contextEmails = listOf(cleanedFromEmail, cleanedSender, cleanedTo).filter { it.isNotBlank() && !it.contains('*') }
+
+        var fromNameClean = cleanText(mail.fromName)
+        if (fromNameClean.contains('*')) {
+            val unmasked = unmaskText(fromNameClean, contextEmails)
+            fromNameClean = if (!unmasked.contains('*')) unmasked else {
+                if (cleanedFromEmail.isNotBlank() && !cleanedFromEmail.contains('*')) cleanedFromEmail
+                else if (cleanedSender.isNotBlank() && !cleanedSender.contains('*')) cleanedSender
+                else unmasked
+            }
+        }
+
+        val finalFromEmail = if (cleanedFromEmail.contains('*')) unmaskText(cleanedFromEmail, contextEmails) else cleanedFromEmail
+        val finalSender = if (cleanedSender.contains('*')) unmaskText(cleanedSender, contextEmails) else cleanedSender
+        val finalTo = if (cleanedTo.contains('*')) unmaskText(cleanedTo, contextEmails) else cleanedTo
+
         return mail.copy(
-            subject = cleanText(mail.subject),
-            snippet = cleanText(mail.snippet),
-            sender = cleanText(mail.sender),
-            fromName = cleanText(mail.fromName),
-            fromEmail = cleanText(mail.fromEmail),
-            to = cleanText(mail.to),
+            subject = unmaskText(cleanText(mail.subject), contextEmails),
+            snippet = unmaskText(cleanText(mail.snippet), contextEmails),
+            sender = finalSender,
+            fromName = fromNameClean,
+            fromEmail = finalFromEmail,
+            to = finalTo,
             message = mail.message?.let { cleanHtml(it) },
             createdAt = (mail.createdAt as String?) ?: "",
             folder = defaultFolder ?: ((mail.folder as String?) ?: "inbox")
@@ -366,13 +575,33 @@ object CloudflareUtils {
     @Suppress("USELESS_ELVIS", "UNCHECKED_CAST")
     fun cleanMailDetails(details: MailDetails): MailDetails {
         val rawAttachments = (details.attachments as List<com.xyecoc.mail.data.model.Attachment?>?) ?: emptyList()
+        val cleanedFromEmail = details.fromEmail?.let { cleanText(it) }
+        val cleanedSender = details.sender?.let { cleanText(it) }
+        val cleanedTo = details.to?.let { cleanText(it) }
+
+        val contextEmails = listOfNotNull(cleanedFromEmail, cleanedSender, cleanedTo).filter { it.isNotBlank() && !it.contains('*') }
+
+        var fromNameClean = details.fromName?.let { cleanText(it) }
+        if (fromNameClean != null && fromNameClean.contains('*')) {
+            val unmasked = unmaskText(fromNameClean, contextEmails)
+            fromNameClean = if (!unmasked.contains('*')) unmasked else {
+                if (!cleanedFromEmail.isNullOrBlank() && !cleanedFromEmail.contains('*')) cleanedFromEmail
+                else if (!cleanedSender.isNullOrBlank() && !cleanedSender.contains('*')) cleanedSender
+                else unmasked
+            }
+        }
+
+        val finalFromEmail = cleanedFromEmail?.let { if (it.contains('*')) unmaskText(it, contextEmails) else it }
+        val finalSender = cleanedSender?.let { if (it.contains('*')) unmaskText(it, contextEmails) else it }
+        val finalTo = cleanedTo?.let { if (it.contains('*')) unmaskText(it, contextEmails) else it }
+
         return details.copy(
-            subject = details.subject?.let { cleanText(it) },
-            snippet = details.snippet?.let { cleanText(it) },
-            sender = details.sender?.let { cleanText(it) },
-            fromName = details.fromName?.let { cleanText(it) },
-            fromEmail = details.fromEmail?.let { cleanText(it) },
-            to = details.to?.let { cleanText(it) },
+            subject = details.subject?.let { unmaskText(cleanText(it), contextEmails) },
+            snippet = details.snippet?.let { unmaskText(cleanText(it), contextEmails) },
+            sender = finalSender,
+            fromName = fromNameClean,
+            fromEmail = finalFromEmail,
+            to = finalTo,
             message = details.message?.let { cleanHtml(it) },
             attachments = rawAttachments.filterNotNull().map { att ->
                 att.copy(
@@ -389,13 +618,33 @@ object CloudflareUtils {
      */
     @Suppress("USELESS_ELVIS")
     fun cleanMailPreview(preview: MailPreview): MailPreview {
+        val cleanedFromEmail = cleanText(preview.fromEmail)
+        val cleanedSender = cleanText(preview.sender)
+        val cleanedTo = cleanText(preview.to)
+
+        val contextEmails = listOf(cleanedFromEmail, cleanedSender, cleanedTo).filter { it.isNotBlank() && !it.contains('*') }
+
+        var fromNameClean = cleanText(preview.fromName)
+        if (fromNameClean.contains('*')) {
+            val unmasked = unmaskText(fromNameClean, contextEmails)
+            fromNameClean = if (!unmasked.contains('*')) unmasked else {
+                if (cleanedFromEmail.isNotBlank() && !cleanedFromEmail.contains('*')) cleanedFromEmail
+                else if (cleanedSender.isNotBlank() && !cleanedSender.contains('*')) cleanedSender
+                else unmasked
+            }
+        }
+
+        val finalFromEmail = if (cleanedFromEmail.contains('*')) unmaskText(cleanedFromEmail, contextEmails) else cleanedFromEmail
+        val finalSender = if (cleanedSender.contains('*')) unmaskText(cleanedSender, contextEmails) else cleanedSender
+        val finalTo = if (cleanedTo.contains('*')) unmaskText(cleanedTo, contextEmails) else cleanedTo
+
         return preview.copy(
-            subject = cleanText(preview.subject),
-            snippet = cleanText(preview.snippet),
-            sender = cleanText(preview.sender),
-            fromName = cleanText(preview.fromName),
-            fromEmail = cleanText(preview.fromEmail),
-            to = cleanText(preview.to),
+            subject = unmaskText(cleanText(preview.subject), contextEmails),
+            snippet = unmaskText(cleanText(preview.snippet), contextEmails),
+            sender = finalSender,
+            fromName = fromNameClean,
+            fromEmail = finalFromEmail,
+            to = finalTo,
             createdAt = (preview.createdAt as String?) ?: "",
             folder = (preview.folder as String?) ?: "inbox"
         )

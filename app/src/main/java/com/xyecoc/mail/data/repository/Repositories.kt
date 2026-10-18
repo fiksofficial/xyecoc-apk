@@ -40,10 +40,12 @@ class AuthRepository(
                 db?.clearAllTables()
             }
             prefs?.saveToken(token)
-            prefs?.saveEmail(email)
+            val canonicalEmail = com.xyecoc.mail.util.CloudflareUtils.extractEmailFromJwt(token)
+                ?: if (email.contains("@")) email else "$email@xyecoc.com"
+            prefs?.saveEmail(canonicalEmail)
             SocketManager.shared.connect(token)
-            db?.accountDao()?.insertAccount(UserAccount(email = email, token = token))
-            try { com.xyecoc.mail.util.FirebaseUserHelper.bindUser(XyecocApp.instance, email) } catch (_: Throwable) {}
+            db?.accountDao()?.insertAccount(UserAccount(email = canonicalEmail, token = token))
+            try { com.xyecoc.mail.util.FirebaseUserHelper.bindUser(XyecocApp.instance, canonicalEmail) } catch (_: Throwable) {}
         }
         response
     }
@@ -95,10 +97,12 @@ class AuthRepository(
                 db?.clearAllTables()
             }
             prefs?.saveToken(token)
-            prefs?.saveEmail(email)
+            val canonicalEmail = com.xyecoc.mail.util.CloudflareUtils.extractEmailFromJwt(token)
+                ?: if (email.contains("@")) email else "$email@xyecoc.com"
+            prefs?.saveEmail(canonicalEmail)
             SocketManager.shared.connect(token)
-            db?.accountDao()?.insertAccount(UserAccount(email = email, token = token))
-            try { com.xyecoc.mail.util.FirebaseUserHelper.bindUser(XyecocApp.instance, email) } catch (_: Throwable) {}
+            db?.accountDao()?.insertAccount(UserAccount(email = canonicalEmail, token = token))
+            try { com.xyecoc.mail.util.FirebaseUserHelper.bindUser(XyecocApp.instance, canonicalEmail) } catch (_: Throwable) {}
         }
         response
     }

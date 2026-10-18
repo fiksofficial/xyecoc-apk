@@ -35,8 +35,19 @@ data class MailItem(
     val hasAttachments: Boolean = false
 ) {
     fun getDisplayName(): String {
-        val raw = fromName.ifBlank { sender.ifBlank { fromEmail.ifBlank { "Неизвестный" } } }
-        return com.xyecoc.mail.util.CloudflareUtils.cleanText(raw)
+        val cleanFromName = com.xyecoc.mail.util.CloudflareUtils.cleanText(fromName)
+        val cleanFromEmail = com.xyecoc.mail.util.CloudflareUtils.cleanText(fromEmail)
+        val cleanSender = com.xyecoc.mail.util.CloudflareUtils.cleanText(sender)
+
+        return when {
+            cleanFromName.isNotBlank() && !cleanFromName.contains('*') -> cleanFromName
+            cleanFromEmail.isNotBlank() && !cleanFromEmail.contains('*') -> cleanFromEmail
+            cleanSender.isNotBlank() && !cleanSender.contains('*') -> cleanSender
+            cleanFromName.isNotBlank() -> cleanFromName
+            cleanSender.isNotBlank() -> cleanSender
+            cleanFromEmail.isNotBlank() -> cleanFromEmail
+            else -> "Неизвестный"
+        }
     }
 
     fun getDisplaySubject(): String {
@@ -67,8 +78,19 @@ data class MailPreview(
     val hasAttachments: Boolean = false
 ) {
     fun getDisplayName(): String {
-        val raw = fromName.ifBlank { sender.ifBlank { fromEmail.ifBlank { "Неизвестный" } } }
-        return com.xyecoc.mail.util.CloudflareUtils.cleanText(raw)
+        val cleanFromName = com.xyecoc.mail.util.CloudflareUtils.cleanText(fromName)
+        val cleanFromEmail = com.xyecoc.mail.util.CloudflareUtils.cleanText(fromEmail)
+        val cleanSender = com.xyecoc.mail.util.CloudflareUtils.cleanText(sender)
+
+        return when {
+            cleanFromName.isNotBlank() && !cleanFromName.contains('*') -> cleanFromName
+            cleanFromEmail.isNotBlank() && !cleanFromEmail.contains('*') -> cleanFromEmail
+            cleanSender.isNotBlank() && !cleanSender.contains('*') -> cleanSender
+            cleanFromName.isNotBlank() -> cleanFromName
+            cleanSender.isNotBlank() -> cleanSender
+            cleanFromEmail.isNotBlank() -> cleanFromEmail
+            else -> "Неизвестный"
+        }
     }
 
     fun getDisplaySubject(): String {
@@ -101,11 +123,19 @@ data class MailDetails(
     val attachments: List<Attachment?> = emptyList()
 ) {
     fun getDisplayName(): String {
-        val raw = fromName?.takeIf { it.isNotBlank() }
-            ?: sender?.takeIf { it.isNotBlank() }
-            ?: fromEmail?.takeIf { it.isNotBlank() }
-            ?: "Неизвестный"
-        return com.xyecoc.mail.util.CloudflareUtils.cleanText(raw)
+        val cleanFromName = fromName?.let { com.xyecoc.mail.util.CloudflareUtils.cleanText(it) }
+        val cleanFromEmail = fromEmail?.let { com.xyecoc.mail.util.CloudflareUtils.cleanText(it) }
+        val cleanSender = sender?.let { com.xyecoc.mail.util.CloudflareUtils.cleanText(it) }
+
+        return when {
+            !cleanFromName.isNullOrBlank() && !cleanFromName.contains('*') -> cleanFromName
+            !cleanFromEmail.isNullOrBlank() && !cleanFromEmail.contains('*') -> cleanFromEmail
+            !cleanSender.isNullOrBlank() && !cleanSender.contains('*') -> cleanSender
+            !cleanFromName.isNullOrBlank() -> cleanFromName
+            !cleanSender.isNullOrBlank() -> cleanSender
+            !cleanFromEmail.isNullOrBlank() -> cleanFromEmail
+            else -> "Неизвестный"
+        }
     }
 
     fun getDisplaySubject(): String {

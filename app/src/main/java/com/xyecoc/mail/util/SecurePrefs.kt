@@ -48,7 +48,21 @@ class SecurePrefs(context: Context) {
     }
 
     fun getEmail(): String? {
-        return prefs.getString("user_email", null)
+        val email = prefs.getString("user_email", null)
+        if (email.isNullOrBlank() || email.contains('*') || !email.contains('@')) {
+            val token = getToken()
+            val jwtEmail = CloudflareUtils.extractEmailFromJwt(token)
+            if (!jwtEmail.isNullOrBlank()) {
+                saveEmail(jwtEmail)
+                return jwtEmail
+            }
+            if (!email.isNullOrBlank() && !email.contains('@') && !email.contains('*')) {
+                val normalized = "$email@xyecoc.com"
+                saveEmail(normalized)
+                return normalized
+            }
+        }
+        return email
     }
 
     fun saveThemeMode(mode: String) {
