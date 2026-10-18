@@ -8,6 +8,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.*
@@ -26,7 +27,9 @@ import androidx.compose.ui.autofill.AutofillType
 import androidx.compose.ui.text.input.ImeAction
 import com.xyecoc.mail.util.autofillField
 import com.xyecoc.mail.util.AutofillUtils
+import com.xyecoc.mail.util.GooglePasswordManagerHelper
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 
 @Composable
 fun LoginScreen(
@@ -37,15 +40,44 @@ fun LoginScreen(
     viewModel: AuthViewModel = viewModel()
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    val requestGoogleAutofill = {
+        scope.launch {
+            val creds = GooglePasswordManagerHelper.getCredentials(context)
+            if (creds != null) {
+                email = creds.first
+                password = creds.second
+            }
+        }
+    }
+
+    var autoPromptAttempted by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!autoPromptAttempted && email.isBlank()) {
+            autoPromptAttempted = true
+            val creds = GooglePasswordManagerHelper.getCredentials(context)
+            if (creds != null) {
+                email = creds.first
+                password = creds.second
+            }
+        }
+    }
 
     LaunchedEffect(uiState) {
         when (val state = uiState) {
             is AuthUiState.Success -> {
                 AutofillUtils.commit(context)
-                onLoginSuccess()
+                scope.launch {
+                    try {
+                        GooglePasswordManagerHelper.saveCredentials(context, email, password)
+                    } finally {
+                        onLoginSuccess()
+                    }
+                }
             }
             is AuthUiState.Requires2FA -> onNavigateToTwoFactor(state.email, state.pass)
             else -> Unit
@@ -100,6 +132,15 @@ fun LoginScreen(
                 onValueChange = { password = it },
                 label = { Text("Пароль") },
                 leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                trailingIcon = {
+                    IconButton(onClick = { requestGoogleAutofill() }) {
+                        Icon(
+                            imageVector = Icons.Default.Key,
+                            contentDescription = "Google Менеджер паролей",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                },
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Password,
@@ -114,7 +155,41 @@ fun LoginScreen(
                 shape = RoundedCornerShape(12.dp)
             )
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = { requestGoogleAutofill() },
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Key,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Google Менеджер паролей",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
+                TextButton(
+                    onClick = onNavigateToForgotPassword,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                ) {
+                    Text("Забыли пароль?", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
 
             if (uiState is AuthUiState.Error) {
                 Text(
@@ -125,7 +200,7 @@ fun LoginScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
             Button(
                 onClick = { viewModel.login(email.trim(), password) },
@@ -153,12 +228,6 @@ fun LoginScreen(
             ) {
                 Text("Создать новую почту")
             }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            TextButton(onClick = onNavigateToForgotPassword) {
-                Text("Забыли пароль?")
-            }
         }
     }
 }
@@ -175,11 +244,19 @@ fun RegisterScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(uiState) {
         if (uiState is AuthUiState.Success) {
             AutofillUtils.commit(context)
-            onRegisterSuccess()
+            val fullEmail = "$emailPrefix@xyecoc.com"
+            scope.launch {
+                try {
+                    GooglePasswordManagerHelper.saveCredentials(context, fullEmail, password)
+                } finally {
+                    onRegisterSuccess()
+                }
+            }
         }
     }
 
@@ -346,11 +423,18 @@ fun TwoFactorScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(uiState) {
         if (uiState is AuthUiState.Success) {
             AutofillUtils.commit(context)
-            onSuccess()
+            scope.launch {
+                try {
+                    GooglePasswordManagerHelper.saveCredentials(context, email, pass)
+                } finally {
+                    onSuccess()
+                }
+            }
         }
     }
 

@@ -145,6 +145,10 @@ dependencies {
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     implementation("androidx.work:work-runtime-ktx:2.9.1")
 
+    // Google Credential Manager (Google Password Manager & Passkeys)
+    implementation("androidx.credentials:credentials:1.3.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
+
     // Firebase BOM
     val firebaseBom = platform("com.google.firebase:firebase-bom:33.3.0")
     implementation(firebaseBom)

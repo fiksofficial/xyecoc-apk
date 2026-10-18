@@ -40,6 +40,7 @@ import com.xyecoc.mail.util.autofillField
 import com.xyecoc.mail.util.AutofillUtils
 import com.xyecoc.mail.ui.components.PermissionUtils
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsScreen(
@@ -278,6 +279,7 @@ fun ProfileTab(viewModel: SettingsViewModel, onLoggedOut: () -> Unit) {
 @Composable
 fun SecurityTab(viewModel: SettingsViewModel) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val secInfo by viewModel.securityInfo.collectAsStateWithLifecycle()
     val qrData by viewModel.qrData.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
@@ -368,8 +370,15 @@ fun SecurityTab(viewModel: SettingsViewModel) {
         Button(
             onClick = {
                 if (oldPass.isNotBlank() && newPass.isNotBlank()) {
+                    val passToSave = newPass
+                    val email = com.xyecoc.mail.XyecocApp.instance.securePrefs.getEmail().orEmpty()
                     viewModel.updatePassword(oldPass, newPass, if (secInfo.twoFactor) code2fa else null)
                     AutofillUtils.commit(context)
+                    if (email.isNotBlank()) {
+                        scope.launch {
+                            com.xyecoc.mail.util.GooglePasswordManagerHelper.saveCredentials(context, email, passToSave)
+                        }
+                    }
                     oldPass = ""
                     newPass = ""
                     code2fa = ""
