@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Xyecoc Mail</string>
+    <string name="brand_tagline">xyecoc.com — Больше, чем почта</string>
     <string name="inbox">Входящие</string>
     <string name="sent">Отправленные</string>
     <string name="important">Важные</string>

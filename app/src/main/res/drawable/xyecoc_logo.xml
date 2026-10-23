@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Outline from the supplied gr logo png.png; original preserved in design/brand. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="1000" android:viewportHeight="1000">
+    <group>
+        <path android:pathData="M183,343c-18,25-34,52-46,80c-38,91-41,193-8,285c10,26,21,51,36,74c3,6,6,11,10,16c3,5,9,15,16,18c8,4,21,1,23-9c1-4,0-12,0-15c0-7,0-14,0-21c0-15,5-30,13-44c2-5,6-10,10-14c6-7,14-13,23-17c7-4,15-7,24-7c45-3,77,38,109,66c6,5,13,10,20,15c11,8,28,15,42,12c7-2,14-6,17-14c8-19-14-35-28-44c-16-10-32-18-47-29c-14-10-27-21-38-36c-20-27-29-65-8-95c5-7,11-13,18-17c9-7,22-12,33-13c38-5,75,15,101,43c22,25,38,54,54,82c9,17,18,33,29,49c8,11,17,22,31,25c25,5,41-20,47-41c6-20,5-42,16-62c2-6,6-10,11-14c24-22,60-17,84,0c6,5,12,10,17,16c9,11,13,23,16,37c6,27,4,54-2,80c-2,13-7,25-10,37c-2,6-4,12-3,18c1,16,20,15,29,7c7-6,11-16,15-24c12-25,21-50,30-76c14-40,25-82,26-124c3-97-31-194-95-269c-20-23-43-44-69-62c-123-89-286-97-419-25c-50,27-92,67-127,112Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="500" android:startY="255"
+                android:endX="500" android:endY="785">
+                <item android:offset="0" android:color="#3C87FF" />
+                <item android:offset="1" android:color="#5ABAFF" />
+            </gradient>
+        </aapt:attr>
+        </path>
+    </group>
+</vector>

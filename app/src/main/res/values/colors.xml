@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="primary">#3B51B5</color>
-    <color name="primary_dark">#B2C5FF</color>
-    <color name="background_light">#FEF7FF</color>
-    <color name="background_dark">#121318</color>
+    <color name="primary">#245FC7</color>
+    <color name="primary_dark">#A8CBFF</color>
+    <color name="background_light">#F4F8FF</color>
+    <color name="background_dark">#0E1726</color>
     <color name="background_oled">#000000</color>
+    <color name="window_background">#F4F8FF</color>
 </resources>

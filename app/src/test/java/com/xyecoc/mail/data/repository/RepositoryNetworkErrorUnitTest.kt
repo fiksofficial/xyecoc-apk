@@ -6,7 +6,6 @@ import com.xyecoc.mail.data.model.ApiResponse
 import com.xyecoc.mail.data.model.Folder
 import com.xyecoc.mail.data.model.MailItem
 import com.xyecoc.mail.data.model.Tag
-import com.xyecoc.mail.ui.viewmodel.InboxViewModel
 import com.xyecoc.mail.ui.viewmodel.ReaderViewModel
 import com.xyecoc.mail.util.SecurePrefs
 import io.mockk.*
@@ -50,11 +49,12 @@ class RepositoryNetworkErrorUnitTest {
         every { prefs.getToken() } returns "test_token"
         every { db.folderDao() } returns folderDao
         every { db.tagDao() } returns tagDao
-        coEvery { api.request<Any>(any(), any(), any()) } returns ApiResponse(
-            status = 0,
-            message = "Offline network failure",
-            error = "Offline network failure"
-        )
+        coEvery { api.request<Any>(any(), any(), any()) } returns
+            ApiResponse(
+                status = 0,
+                message = "Offline network failure",
+                error = "Offline network failure",
+            )
 
         val settingsRepo = SettingsRepository(api = api, prefs = prefs, db = db)
         val result = settingsRepo.fetchFoldersAndTags()
@@ -73,11 +73,12 @@ class RepositoryNetworkErrorUnitTest {
 
         every { prefs.getToken() } returns "test_token"
         every { db.filterDao() } returns filterDao
-        coEvery { api.request<Any>(any(), any(), any()) } returns ApiResponse(
-            status = 0,
-            message = "Offline network failure",
-            error = "Offline network failure"
-        )
+        coEvery { api.request<Any>(any(), any(), any()) } returns
+            ApiResponse(
+                status = 0,
+                message = "Offline network failure",
+                error = "Offline network failure",
+            )
 
         val settingsRepo = SettingsRepository(api = api, prefs = prefs, db = db)
         val result = settingsRepo.fetchFilters()
@@ -95,11 +96,12 @@ class RepositoryNetworkErrorUnitTest {
 
         every { prefs.getToken() } returns "test_token"
         every { db.aliasDao() } returns aliasDao
-        coEvery { api.request<Any>(any(), any(), any()) } returns ApiResponse(
-            status = 0,
-            message = "Offline network failure",
-            error = "Offline network failure"
-        )
+        coEvery { api.request<Any>(any(), any(), any()) } returns
+            ApiResponse(
+                status = 0,
+                message = "Offline network failure",
+                error = "Offline network failure",
+            )
 
         val settingsRepo = SettingsRepository(api = api, prefs = prefs, db = db)
         val result = settingsRepo.fetchAddresses()
@@ -114,38 +116,44 @@ class RepositoryNetworkErrorUnitTest {
         val mockMailDao = mockk<MailDao>(relaxed = true)
         val mockRepo = mockk<MailRepository>(relaxed = true)
 
-        val cachedMail = MailItem(
-            id = 777L,
-            subject = "Важное письмо",
-            snippet = "Текст превью",
-            sender = "boss@company.com",
-            fromName = "Начальник",
-            fromEmail = "boss@company.com",
-            to = "me@xyecoc.com",
-            message = "<p>Полный кэшированный текст письма</p>",
-            read = true
-        )
+        val cachedMail =
+            MailItem(
+                id = 777L,
+                subject = "Важное письмо",
+                snippet = "Текст превью",
+                sender = "boss@company.com",
+                fromName = "Начальник",
+                fromEmail = "boss@company.com",
+                to = "me@xyecoc.com",
+                message = "<p>Полный кэшированный текст письма</p>",
+                read = true,
+            )
 
         every { mockDb.mailDao() } returns mockMailDao
         coEvery { mockMailDao.getMailById(777L) } returns cachedMail
-        coEvery { mockRepo.fetchMailDetails(777L) } returns ApiResponse(
-            status = 0,
-            message = "Offline network failure",
-            error = "Offline network failure"
-        )
+        coEvery { mockRepo.fetchMailDetails(777L) } returns
+            ApiResponse(
+                status = 0,
+                message = "Offline network failure",
+                error = "Offline network failure",
+            )
         coEvery { mockRepo.fetchMailBodyHtml(777L) } returns ""
 
-        val viewModel = ReaderViewModel(
-            mailRepo = mockRepo,
-            db = mockDb,
-            ioDispatcher = Dispatchers.Unconfined
-        )
+        val viewModel =
+            ReaderViewModel(
+                mailRepo = mockRepo,
+                db = mockDb,
+                ioDispatcher = Dispatchers.Unconfined,
+            )
         viewModel.loadMail(777L)
 
         assertNotNull("Cached mail details must be populated", viewModel.mailDetails.value)
         assertEquals("Важное письмо", viewModel.mailDetails.value?.subject)
         assertEquals("<p>Полный кэшированный текст письма</p>", viewModel.htmlContent.value)
-        assertNull("Load error must NOT be shown when cached email is present", viewModel.loadError.value)
+        assertNull(
+            "Load error must NOT be shown when cached email is present",
+            viewModel.loadError.value,
+        )
         assertFalse(viewModel.isLoading.value)
     }
 
@@ -164,18 +172,20 @@ class RepositoryNetworkErrorUnitTest {
         every { mockDb.tagDao() } returns mockTagDao
         every { mockPrefs.getToken() } returns "valid_token"
 
-        coEvery { mockApi.request<Any>(any(), any(), any()) } returns ApiResponse(
-            status = 1,
-            mails = listOf(MailItem(id = 1L, subject = "Тест")),
-            folders = listOf(Folder(id = 1L, name = "inbox")),
-            tags = listOf(Tag(id = 1L, name = "work", color = "#00FF00"))
-        )
+        coEvery { mockApi.request<Any>(any(), any(), any()) } returns
+            ApiResponse(
+                status = 1,
+                mails = listOf(MailItem(id = 1L, subject = "Тест")),
+                folders = listOf(Folder(id = 1L, name = "inbox")),
+                tags = listOf(Tag(id = 1L, name = "work", color = "#00FF00")),
+            )
 
-        val mailRepo = MailRepository(
-            api = mockApi,
-            db = mockDb,
-            prefs = mockPrefs
-        )
+        val mailRepo =
+            MailRepository(
+                api = mockApi,
+                db = mockDb,
+                prefs = mockPrefs,
+            )
 
         val response = mailRepo.fetchMails("inbox")
 
@@ -191,16 +201,25 @@ class RepositoryNetworkErrorUnitTest {
         val mockPrefs = mockk<SecurePrefs>(relaxed = true)
 
         every { mockPrefs.getToken() } returns "valid_token"
-        coEvery { mockApi.request<Any>(any(), any(), any()) } returns ApiResponse(
-            status = 1,
-            mails = listOf(MailItem(id = 42L, subject = "Тестовое письмо", fromEmail = "sender@xyecoc.com"))
-        )
+        coEvery { mockApi.request<Any>(any(), any(), any()) } returns
+            ApiResponse(
+                status = 1,
+                mails =
+                    listOf(
+                        MailItem(
+                            id = 42L,
+                            subject = "Тестовое письмо",
+                            fromEmail = "sender@xyecoc.com",
+                        ),
+                    ),
+            )
 
-        val mailRepo = MailRepository(
-            api = mockApi,
-            db = null,
-            prefs = mockPrefs
-        )
+        val mailRepo =
+            MailRepository(
+                api = mockApi,
+                db = null,
+                prefs = mockPrefs,
+            )
 
         val response = mailRepo.fetchMails("inbox")
 
@@ -216,15 +235,33 @@ class RepositoryNetworkErrorUnitTest {
         val mockPrefs = mockk<SecurePrefs>(relaxed = true)
 
         every { mockPrefs.getToken() } returns "current_token"
-        coEvery { mockApi.fetchMailBodyHtml(999L, explicitToken = "current_token") } returns "<p>Email Body</p>"
+        coEvery { mockApi.fetchMailBodyHtml(999L, explicitToken = "current_token") } returns
+            "<p>Email Body</p>"
 
-        val mailRepo = MailRepository(
-            api = mockApi,
-            prefs = mockPrefs
-        )
+        val mailRepo =
+            MailRepository(
+                api = mockApi,
+                prefs = mockPrefs,
+            )
 
         val result = mailRepo.fetchMailBodyHtml(999L)
         assertEquals("<p>Email Body</p>", result)
         coVerify(exactly = 1) { mockApi.fetchMailBodyHtml(999L, explicitToken = "current_token") }
+    }
+
+    @Test
+    fun fetchDraftUsesMailIdParameterFromWebsiteContract() = runTest {
+        val api = mockk<ApiService>()
+        val prefs = mockk<SecurePrefs>()
+        val request = slot<com.xyecoc.mail.data.model.RequestPayload>()
+        every { prefs.getToken() } returns "token"
+        coEvery { api.request<Any>(capture(request), any(), any()) } returns
+            ApiResponse(status = 1, mail = com.xyecoc.mail.data.model.MailDetails(id = 55))
+        MailRepository(api = api, prefs = prefs, db = null).fetchDraftDetails(55)
+        assertEquals("mail", request.captured.service)
+        assertEquals("draft", request.captured.action)
+        val params = request.captured.params as Map<*, *>
+        assertEquals(55L, params["mail_id"])
+        assertEquals("55", params["param_1"])
     }
 }

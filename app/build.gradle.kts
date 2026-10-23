@@ -15,8 +15,8 @@ android {
         applicationId = "com.xyecoc.mail"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.0.4"
+        versionCode = 6
+        versionName = "1.0.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -80,6 +80,7 @@ android {
         checkReleaseBuilds = false
     }
     testOptions {
+        unitTests.isIncludeAndroidResources = true
         unitTests.all {
             it.systemProperty("firebasePerformanceInstrumentationEnabled", "false")
         }
@@ -145,10 +146,6 @@ dependencies {
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     implementation("androidx.work:work-runtime-ktx:2.9.1")
 
-    // Google Credential Manager (Google Password Manager & Passkeys)
-    implementation("androidx.credentials:credentials:1.5.0")
-    implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
-
     // Firebase BOM
     val firebaseBom = platform("com.google.firebase:firebase-bom:33.3.0")
     implementation(firebaseBom)
@@ -167,6 +164,8 @@ dependencies {
 
     // Unit Testing
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
     testImplementation("io.mockk:mockk:1.13.12")
     testImplementation("androidx.room:room-testing:2.6.1")

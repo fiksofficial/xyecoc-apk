@@ -1,6 +1,6 @@
 # Xyecoc Mail Client ✉️
 
-![Version](https://img.shields.io/badge/version-1.0.3-blue.svg)
+![Version](https://img.shields.io/badge/version-1.0.5-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![Platform](https://img.shields.io/badge/platform-Android-success.svg)
 
@@ -31,6 +31,8 @@
 1. Скачайте файл `app-release.apk`.
 2. Разрешите установку из неизвестных источников в настройках вашего Android устройства.
 3. Установите и наслаждайтесь!
+
+Автоматические уведомления о релизах: [настройка Telegram workflow](docs/TELEGRAM_RELEASES.md).
 
 ## 📄 Лицензия
 

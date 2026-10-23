@@ -1,37 +1,170 @@
 package com.xyecoc.mail.ui.screens.auth
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.viewmodel.compose.viewModel
-import com.xyecoc.mail.ui.viewmodel.AuthUiState
-import com.xyecoc.mail.ui.viewmodel.AuthViewModel
-
-import androidx.compose.ui.autofill.ContentType
-import androidx.compose.ui.platform.LocalAutofillManager
-import androidx.compose.ui.semantics.contentType
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.ImeAction
-import com.xyecoc.mail.util.AutofillUtils
-import com.xyecoc.mail.util.GooglePasswordManagerHelper
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.launch
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.xyecoc.mail.R
+import com.xyecoc.mail.ui.components.*
+import com.xyecoc.mail.ui.viewmodel.*
+import com.xyecoc.mail.util.ExternalLinks
+
+@Composable
+private fun AuthLayout(
+    title: String,
+    description: String,
+    onBack: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Scaffold(
+        topBar = {
+            Row(
+                Modifier.fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onBack != null)
+                    IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
+                else Spacer(Modifier.width(8.dp))
+                BrandMark()
+            }
+        },
+    ) { padding ->
+        Box(
+            Modifier.fillMaxSize().padding(padding).imePadding(),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            Column(
+                Modifier.widthIn(max = 520.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
+            ) {
+                Text(
+                    stringResource(R.string.brand_tagline),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.height(20.dp))
+                Text(title, style = MaterialTheme.typography.displaySmall)
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    description,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(32.dp))
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        content = content,
+                    )
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun AuthField(
+    value: String,
+    onChange: (String) -> Unit,
+    label: String,
+    password: Boolean = false,
+    suffix: String? = null,
+    done: Boolean = false,
+    onDone: () -> Unit = {},
+    enabled: Boolean = true,
+) {
+    var visible by remember { mutableStateOf(false) }
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        enabled = enabled,
+        label = { Text(label) },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        visualTransformation =
+            if (password && !visible) PasswordVisualTransformation() else VisualTransformation.None,
+        trailingIcon = {
+            if (password)
+                IconButton({ visible = !visible }) {
+                    Icon(
+                        if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                        if (visible) "Скрыть пароль" else "Показать пароль",
+                    )
+                }
+        },
+        suffix = { if (suffix != null) Text(suffix, style = MaterialTheme.typography.bodySmall) },
+        keyboardOptions =
+            KeyboardOptions(
+                keyboardType = if (password) KeyboardType.Password else KeyboardType.Email,
+                autoCorrectEnabled = false,
+                imeAction = if (done) ImeAction.Go else ImeAction.Next,
+            ),
+        keyboardActions = KeyboardActions(onDone = { onDone() }, onGo = { onDone() }),
+    )
+}
+
+@Composable
+private fun PermissionNotice() {
+    val access = LocalPermissionAccess.current
+    if (!access.allGranted) {
+        Text(
+            "Сначала разрешите уведомления и фоновую работу. После этого можно войти в почту.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(access.request, Modifier.fillMaxWidth()) { Text("Настроить разрешения") }
+    }
+}
+
+@Composable
+private fun AuthError(state: AuthUiState) {
+    if (state is AuthUiState.Error) MessageStrip(state.message, true)
+}
+
+@Composable
+private fun AuthButton(text: String, loading: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    Button(
+        onClick,
+        Modifier.fillMaxWidth().heightIn(min = 56.dp),
+        enabled = enabled && !loading,
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        if (loading)
+            CircularProgressIndicator(
+                Modifier.size(22.dp),
+                color = MaterialTheme.colorScheme.onPrimary,
+                strokeWidth = 2.dp,
+            )
+        else Text(text)
+    }
+}
 
 @Composable
 fun LoginScreen(
@@ -39,199 +172,67 @@ fun LoginScreen(
     onNavigateToForgotPassword: () -> Unit,
     onNavigateToTwoFactor: (String, String) -> Unit,
     onLoginSuccess: () -> Unit,
-    viewModel: AuthViewModel = viewModel()
+    viewModel: AuthViewModel = viewModel(),
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val autofillManager = LocalAutofillManager.current
-    val scope = rememberCoroutineScope()
-    var email by remember { mutableStateOf("") }
+    var email by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-
-    val requestGoogleAutofill = {
-        scope.launch {
-            val creds = GooglePasswordManagerHelper.getCredentials(context, autoSelect = false)
-            if (creds != null) {
-                email = creds.first
-                password = creds.second
-            }
-        }
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val access = LocalPermissionAccess.current
+    val login = {
+        if (
+            access.allGranted &&
+                email.isNotBlank() &&
+                password.isNotBlank() &&
+                state !is AuthUiState.Loading
+        )
+            viewModel.login(email.trim(), password)
     }
-
-    var autoPromptAttempted by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        if (!autoPromptAttempted && email.isBlank()) {
-            autoPromptAttempted = true
-            val creds = GooglePasswordManagerHelper.getCredentials(context, autoSelect = true)
-            if (creds != null) {
-                email = creds.first
-                password = creds.second
-            }
-        }
-    }
-
-    LaunchedEffect(uiState) {
-        when (val state = uiState) {
+    LaunchedEffect(state) {
+        when (val current = state) {
             is AuthUiState.Success -> {
-                autofillManager?.commit()
-                AutofillUtils.commit(context)
-                scope.launch {
-                    try {
-                        GooglePasswordManagerHelper.saveCredentials(context, email, password)
-                    } finally {
-                        onLoginSuccess()
-                    }
-                }
+                onLoginSuccess()
             }
-            is AuthUiState.Requires2FA -> onNavigateToTwoFactor(state.email, state.pass)
+            is AuthUiState.Requires2FA -> {
+                viewModel.resetState()
+                onNavigateToTwoFactor(current.email, current.pass)
+            }
             else -> Unit
         }
     }
-
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(28.dp)
-                .verticalScroll(rememberScrollState()),
-            horizontalAlignment = Alignment.CenterHorizontally
+    AuthLayout("Ваша почта.\nВаш ритм.", "Войдите, чтобы читать, отвечать и оставаться на связи.") {
+        Text("С возвращением", style = MaterialTheme.typography.titleLarge)
+        PermissionNotice()
+        AuthField(
+            email,
+            { email = it },
+            "Логин или email",
+            enabled = access.allGranted && state !is AuthUiState.Loading,
+        )
+        AuthField(
+            password,
+            { password = it },
+            "Пароль",
+            password = true,
+            done = true,
+            onDone = login,
+            enabled = access.allGranted && state !is AuthUiState.Loading,
+        )
+        AuthError(state)
+        AuthButton(
+            "Войти в почту",
+            state is AuthUiState.Loading,
+            access.allGranted && email.isNotBlank() && password.isNotBlank(),
+            login,
+        )
+        TextButton(
+            onNavigateToForgotPassword,
+            modifier = Modifier.align(Alignment.CenterHorizontally),
         ) {
-            Text(
-                text = "Xyecoc Mail",
-                style = MaterialTheme.typography.headlineLarge,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "Вход в почтовый ящик",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Spacer(modifier = Modifier.height(32.dp))
-
-            OutlinedTextField(
-                value = email,
-                onValueChange = { email = it },
-                label = { Text("Логин или E-mail") },
-                leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Email,
-                    imeAction = ImeAction.Next
-                ),
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .semantics {
-                        contentType = ContentType.Username + ContentType.EmailAddress
-                    },
-                shape = RoundedCornerShape(12.dp)
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = { Text("Пароль") },
-                leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
-                trailingIcon = {
-                    IconButton(onClick = { requestGoogleAutofill() }) {
-                        Icon(
-                            imageVector = Icons.Default.Key,
-                            contentDescription = "Google Менеджер паролей",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                },
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Password,
-                    imeAction = ImeAction.Done
-                ),
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .semantics {
-                        contentType = ContentType.Password
-                    },
-                shape = RoundedCornerShape(12.dp)
-            )
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(
-                    onClick = { requestGoogleAutofill() },
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Key,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Google Менеджер паролей",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-
-                TextButton(
-                    onClick = onNavigateToForgotPassword,
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-                ) {
-                    Text("Забыли пароль?", style = MaterialTheme.typography.bodySmall)
-                }
-            }
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            if (uiState is AuthUiState.Error) {
-                Text(
-                    text = (uiState as AuthUiState.Error).message,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(vertical = 4.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(20.dp))
-
-            Button(
-                onClick = { viewModel.login(email.trim(), password) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-                shape = RoundedCornerShape(12.dp),
-                enabled = uiState !is AuthUiState.Loading && email.isNotBlank() && password.isNotBlank()
-            ) {
-                if (uiState is AuthUiState.Loading) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp), color = MaterialTheme.colorScheme.onPrimary)
-                } else {
-                    Text("Войти", style = MaterialTheme.typography.titleMedium)
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            OutlinedButton(
-                onClick = onNavigateToRegister,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Text("Создать новую почту")
-            }
+            Text("Не помню пароль")
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        TextButton(onNavigateToRegister, Modifier.align(Alignment.CenterHorizontally)) {
+            Text("Создать новый ящик")
         }
     }
 }
@@ -240,177 +241,90 @@ fun LoginScreen(
 fun RegisterScreen(
     onNavigateBack: () -> Unit,
     onRegisterSuccess: () -> Unit,
-    viewModel: AuthViewModel = viewModel()
+    viewModel: AuthViewModel = viewModel(),
 ) {
-    var emailPrefix by remember { mutableStateOf("") }
+    var username by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var passwordRepeat by remember { mutableStateOf("") }
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val autofillManager = LocalAutofillManager.current
-    val scope = rememberCoroutineScope()
-
-    LaunchedEffect(uiState) {
-        if (uiState is AuthUiState.Success) {
-            autofillManager?.commit()
-            AutofillUtils.commit(context)
-            val fullEmail = "$emailPrefix@xyecoc.com"
-            scope.launch {
-                try {
-                    GooglePasswordManagerHelper.saveCredentials(context, fullEmail, password)
-                } finally {
-                    onRegisterSuccess()
-                }
+    var repeat by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val access = LocalPermissionAccess.current
+    val register = {
+        error =
+            when {
+                password.length < 8 -> "В пароле должно быть не менее 8 символов"
+                !password.any { it.isDigit() } -> "Добавьте хотя бы одну цифру"
+                !password.any { it in 'a'..'z' } -> "Добавьте строчную латинскую букву"
+                password != repeat -> "Пароли не совпадают"
+                else -> null
             }
+        if (
+            access.allGranted &&
+                error == null &&
+                username.length >= 10 &&
+                state !is AuthUiState.Loading
+        )
+            viewModel.register(username, password)
+    }
+    LaunchedEffect(state) {
+        if (state is AuthUiState.Success) {
+            onRegisterSuccess()
         }
     }
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Создание почты") },
-                navigationIcon = {
-                    TextButton(onClick = onNavigateBack) { Text("Назад") }
-                }
-            )
-        }
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(24.dp)
-                .verticalScroll(rememberScrollState()),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            OutlinedTextField(
-                value = emailPrefix,
-                onValueChange = { emailPrefix = it.filter { char -> char.isLetterOrDigit() || char == '.' } },
-                label = { Text("Логин (от 10 символов)") },
-                suffix = { Text("@xyecoc.com") },
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Ascii,
-                    imeAction = ImeAction.Next
-                ),
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .semantics {
-                        contentType = ContentType.NewUsername + ContentType.Username
-                    },
-                shape = RoundedCornerShape(12.dp)
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = { Text("Пароль") },
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Password,
-                    imeAction = ImeAction.Next
-                ),
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .semantics {
-                        contentType = ContentType.NewPassword
-                    },
-                shape = RoundedCornerShape(12.dp)
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            OutlinedTextField(
-                value = passwordRepeat,
-                onValueChange = { passwordRepeat = it },
-                label = { Text("Повторите пароль") },
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Password,
-                    imeAction = ImeAction.Done
-                ),
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .semantics {
-                        contentType = ContentType.NewPassword
-                    },
-                shape = RoundedCornerShape(12.dp)
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            var passwordError by remember { mutableStateOf<String?>(null) }
-            
-            if (passwordError != null) {
-                Text(
-                    text = passwordError!!,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-            }
-
-            if (uiState is AuthUiState.Error) {
-                Text(
-                    text = (uiState as AuthUiState.Error).message,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            Button(
-                onClick = {
-                    passwordError = null
-                    if (password.length < 8) {
-                        passwordError = "Пароль должен быть не менее 8 символов"
-                        return@Button
-                    }
-                    if (!password.any { it.isDigit() }) {
-                        passwordError = "Пароль должен содержать хотя бы одну цифру"
-                        return@Button
-                    }
-                    if (!password.any { it in 'a'..'z' }) {
-                        passwordError = "Пароль должен содержать хотя бы одну строчную букву"
-                        return@Button
-                    }
-                    // The backend API expects ONLY the username for registration, not the full email
-                    viewModel.register(emailPrefix, password)
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-                shape = RoundedCornerShape(12.dp),
-                enabled = uiState !is AuthUiState.Loading && emailPrefix.length >= 10 && password.isNotBlank() && password == passwordRepeat
-            ) {
-                if (uiState is AuthUiState.Loading) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp), color = MaterialTheme.colorScheme.onPrimary)
-                } else {
-                    Text("Зарегистрироваться")
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            val context = androidx.compose.ui.platform.LocalContext.current
-            TextButton(
-                onClick = {
-                    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://t.me/m/cvuQusUtYzZk"))
-                    context.startActivity(intent)
-                }
-            ) {
-                Text(
-                    text = "Если вы хотите занять логин ДО 10 символов — нажмите сюда",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
+    AuthLayout("Начните\nс чистого ящика.", "Создайте свой адрес в Xyecoc Mail.", onNavigateBack) {
+        PermissionNotice()
+        AuthField(
+            username,
+            {
+                username =
+                    it.filter { c -> c in 'a'..'z' || c in 'A'..'Z' || c.isDigit() || c == '.' }
+                        .lowercase()
+            },
+            "Логин от 10 символов",
+            suffix = "@xyecoc.com",
+            enabled = access.allGranted,
+        )
+        AuthField(
+            password,
+            {
+                password = it
+                error = null
+            },
+            "Пароль",
+            true,
+            enabled = access.allGranted,
+        )
+        AuthField(
+            repeat,
+            {
+                repeat = it
+                error = null
+            },
+            "Пароль ещё раз",
+            true,
+            done = true,
+            onDone = register,
+            enabled = access.allGranted,
+        )
+        Text(
+            "От 8 символов, строчная латинская буква и цифра",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (error != null) MessageStrip(error.orEmpty(), true)
+        AuthError(state)
+        AuthButton(
+            "Создать почту",
+            state is AuthUiState.Loading,
+            access.allGranted &&
+                username.length >= 10 &&
+                password.isNotBlank() &&
+                repeat.isNotBlank(),
+            register,
+        )
+        TextButton({ ExternalLinks.open(context, "https://t.me/m/cvuQusUtYzZk") }) {
+            Text("Нужен короткий адрес? Свяжитесь с нами")
         }
     }
 }
@@ -421,189 +335,103 @@ fun TwoFactorScreen(
     pass: String,
     onSuccess: () -> Unit,
     onNavigateBack: () -> Unit,
-    viewModel: AuthViewModel = viewModel()
+    viewModel: AuthViewModel = viewModel(),
 ) {
-    var code by remember { mutableStateOf("") }
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val autofillManager = LocalAutofillManager.current
-    val scope = rememberCoroutineScope()
-
-    LaunchedEffect(uiState) {
-        if (uiState is AuthUiState.Success) {
-            autofillManager?.commit()
-            AutofillUtils.commit(context)
-            scope.launch {
-                try {
-                    GooglePasswordManagerHelper.saveCredentials(context, email, pass)
-                } finally {
-                    onSuccess()
-                }
-            }
+    var code by rememberSaveable { mutableStateOf("") }
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val access = LocalPermissionAccess.current
+    val verify = {
+        if (access.allGranted && code.length == 6 && state !is AuthUiState.Loading)
+            viewModel.verify2fa(email, pass, code)
+    }
+    LaunchedEffect(state) {
+        if (state is AuthUiState.Success) {
+            onSuccess()
         }
     }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+    AuthLayout(
+        "Ещё один\nшаг — и вы дома.",
+        "Введите код из приложения-аутентификатора для $email.",
+        onNavigateBack,
     ) {
-        Icon(
-            imageVector = Icons.Default.Security,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(64.dp)
-        )
-        Spacer(modifier = Modifier.height(16.dp))
-        Text("Двухфакторная аутентификация", style = MaterialTheme.typography.titleLarge)
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            "Введите 6-значный код из вашего приложения Google Authenticator",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-
-        Spacer(modifier = Modifier.height(24.dp))
-
+        SectionLabel("Подтверждение входа")
+        PermissionNotice()
         OutlinedTextField(
-            value = code,
-            onValueChange = { if (it.length <= 6) code = it },
-            label = { Text("Код подтверждения") },
+            code,
+            { code = it.filter { c -> c in '0'..'9' }.take(6) },
+            label = { Text("Шестизначный код") },
+            textStyle = MaterialTheme.typography.headlineMedium,
             singleLine = true,
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Number,
-                imeAction = ImeAction.Done
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .semantics {
-                    contentType = ContentType.SmsOtpCode
-                },
-            shape = RoundedCornerShape(12.dp)
+            shape = RoundedCornerShape(16.dp),
+            keyboardOptions =
+                KeyboardOptions(
+                    keyboardType = KeyboardType.NumberPassword,
+                    imeAction = ImeAction.Done,
+                ),
+            keyboardActions = KeyboardActions(onDone = { verify() }),
+            modifier = Modifier.fillMaxWidth(),
         )
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        if (uiState is AuthUiState.Error) {
-            Text(
-                text = (uiState as AuthUiState.Error).message,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        Button(
-            onClick = { viewModel.verify2fa(email, pass, code) },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp),
-            shape = RoundedCornerShape(12.dp),
-            enabled = code.length == 6 && uiState !is AuthUiState.Loading
-        ) {
-            Text("Подтвердить")
-        }
+        AuthError(state)
+        AuthButton(
+            "Подтвердить вход",
+            state is AuthUiState.Loading,
+            access.allGranted && code.length == 6,
+            verify,
+        )
     }
 }
 
 @Composable
-fun ForgotPasswordScreen(
-    onNavigateBack: () -> Unit,
-    viewModel: AuthViewModel = viewModel()
-) {
-    var email by remember { mutableStateOf("") }
-    var useReserveEmail by remember { mutableStateOf(false) }
-    var contactSupport by remember { mutableStateOf(false) }
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Восстановление пароля") },
-                navigationIcon = { TextButton(onClick = onNavigateBack) { Text("Назад") } }
+fun ForgotPasswordScreen(onNavigateBack: () -> Unit, viewModel: AuthViewModel = viewModel()) {
+    var email by rememberSaveable { mutableStateOf("") }
+    var reserve by rememberSaveable { mutableStateOf(true) }
+    var support by rememberSaveable { mutableStateOf(false) }
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    AuthLayout(
+        "Вернём доступ\nк вашей почте.",
+        "Выберите способ восстановления, и мы поможем войти.",
+        onNavigateBack,
+    ) {
+        AuthField(email, { email = it }, "Ваш адрес @xyecoc.com")
+        Row(
+            Modifier.fillMaxWidth()
+                .toggleable(reserve, onValueChange = { reserve = it })
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(reserve, null)
+            Spacer(Modifier.width(12.dp))
+            Text(
+                "Через резервный email",
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium,
             )
         }
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(24.dp)
-                .verticalScroll(rememberScrollState())
+        Row(
+            Modifier.fillMaxWidth()
+                .toggleable(support, onValueChange = { support = it })
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            OutlinedTextField(
-                value = email,
-                onValueChange = { email = it },
-                label = { Text("Ваш email (@xyecoc.com)") },
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Email,
-                    imeAction = ImeAction.Next
-                ),
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .semantics {
-                        contentType = ContentType.EmailAddress + ContentType.Username
-                    },
-                shape = RoundedCornerShape(12.dp)
+            Checkbox(support, null)
+            Spacer(Modifier.width(12.dp))
+            Text(
+                "С помощью поддержки",
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium,
             )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .toggleable(value = useReserveEmail, onValueChange = { useReserveEmail = it })
-                    .padding(vertical = 8.dp),
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
-            ) {
-                androidx.compose.material3.Checkbox(
-                    checked = useReserveEmail,
-                    onCheckedChange = { useReserveEmail = it }
-                )
-                Text("Восстановить через привязанный резервный email")
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .toggleable(value = contactSupport, onValueChange = { contactSupport = it })
-                    .padding(vertical = 8.dp),
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
-            ) {
-                androidx.compose.material3.Checkbox(
-                    checked = contactSupport,
-                    onCheckedChange = { contactSupport = it }
-                )
-                Text("Обратиться в поддержку")
-            }
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            Button(
-                onClick = { viewModel.forgotPassword(email, useReserveEmail, contactSupport) },
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-                shape = RoundedCornerShape(12.dp),
-                enabled = email.isNotBlank() && (useReserveEmail || contactSupport) && uiState !is AuthUiState.Loading
-            ) {
-                Text("Отправить запрос")
-            }
-
-            if (!useReserveEmail && !contactSupport) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text("Выберите способ восстановления пароля", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-
-            if (uiState is AuthUiState.MessageSent) {
-                Spacer(modifier = Modifier.height(16.dp))
-                Text("Запрос успешно отправлен!", color = MaterialTheme.colorScheme.primary)
-            }
+        }
+        AuthError(state)
+        if (state is AuthUiState.MessageSent)
+            MessageStrip(
+                "Запрос отправлен. Проверьте резервную почту или дождитесь ответа поддержки.",
+            )
+        AuthButton(
+            "Восстановить доступ",
+            state is AuthUiState.Loading,
+            email.isNotBlank() && (reserve || support),
+        ) {
+            viewModel.forgotPassword(email.trim(), reserve, support)
         }
     }
 }

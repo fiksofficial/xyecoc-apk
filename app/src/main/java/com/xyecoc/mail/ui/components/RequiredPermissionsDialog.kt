@@ -16,7 +16,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.outlined.BatteryAlert
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material3.*
@@ -41,13 +40,18 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.xyecoc.mail.MainActivity
 
 object PermissionUtils {
+    fun hasRequiredPermissions(context: Context): Boolean =
+        hasNotificationPermission(context) &&
+            isBatteryOptimizationIgnored(context) &&
+            hasExactAlarmPermission(context)
+
     fun hasNotificationPermission(context: Context): Boolean {
         val areEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
         if (!areEnabled) return false
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
                 context,
-                Manifest.permission.POST_NOTIFICATIONS
+                Manifest.permission.POST_NOTIFICATIONS,
             ) == PackageManager.PERMISSION_GRANTED
         } else {
             true
@@ -64,7 +68,8 @@ object PermissionUtils {
 
     fun hasExactAlarmPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager
+            val alarmManager =
+                context.getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager
             alarmManager?.canScheduleExactAlarms() ?: true
         } else {
             true
@@ -74,10 +79,11 @@ object PermissionUtils {
     fun requestExactAlarmPermission(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try {
-                val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
-                    data = Uri.parse("package:${context.packageName}")
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
+                val intent =
+                    Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                        data = Uri.parse("package:${context.packageName}")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
                 context.startActivity(intent)
             } catch (_: Exception) {
                 openAppSettings(context)
@@ -88,10 +94,11 @@ object PermissionUtils {
     fun openNotificationSettings(context: Context) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
+                val intent =
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
                 context.startActivity(intent)
             } else {
                 openAppSettings(context)
@@ -104,16 +111,18 @@ object PermissionUtils {
     fun requestIgnoreBatteryOptimization(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             try {
-                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                    data = Uri.parse("package:${context.packageName}")
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
+                val intent =
+                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                        data = Uri.parse("package:${context.packageName}")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
                 context.startActivity(intent)
             } catch (_: Exception) {
                 try {
-                    val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
+                    val intent =
+                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
                     context.startActivity(intent)
                 } catch (_: Exception) {
                     openAppSettings(context)
@@ -124,10 +133,11 @@ object PermissionUtils {
 
     fun openAppSettings(context: Context) {
         try {
-            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                data = Uri.fromParts("package", context.packageName, null)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
+            val intent =
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", context.packageName, null)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
             context.startActivity(intent)
         } catch (_: Exception) {}
     }
@@ -136,25 +146,32 @@ object PermissionUtils {
 @Composable
 fun RequiredPermissionsDialog(
     modifier: Modifier = Modifier,
-    onAllGranted: () -> Unit = {}
+    onPermissionsChanged: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    var hasNotification by remember { mutableStateOf(PermissionUtils.hasNotificationPermission(context)) }
-    var hasBattery by remember { mutableStateOf(PermissionUtils.isBatteryOptimizationIgnored(context)) }
-    var hasExactAlarm by remember { mutableStateOf(PermissionUtils.hasExactAlarmPermission(context)) }
+    var hasNotification by remember {
+        mutableStateOf(PermissionUtils.hasNotificationPermission(context))
+    }
+    var hasBattery by remember {
+        mutableStateOf(PermissionUtils.isBatteryOptimizationIgnored(context))
+    }
+    var hasExactAlarm by remember {
+        mutableStateOf(PermissionUtils.hasExactAlarmPermission(context))
+    }
     var isDismissed by rememberSaveable { mutableStateOf(false) }
 
     // Launcher for POST_NOTIFICATIONS (Android 13+)
-    val notificationLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasNotification = PermissionUtils.hasNotificationPermission(context)
-        if (!granted && !hasNotification) {
-            PermissionUtils.openNotificationSettings(context)
+    val notificationLauncher =
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestPermission(),
+        ) { granted ->
+            hasNotification = PermissionUtils.hasNotificationPermission(context)
+            if (!granted && !hasNotification) {
+                PermissionUtils.openNotificationSettings(context)
+            }
         }
-    }
 
     // Refresh status when returning from System Settings
     DisposableEffect(lifecycleOwner) {
@@ -168,7 +185,6 @@ fun RequiredPermissionsDialog(
                 hasExactAlarm = exact
                 if (notif && batt && exact) {
                     MainActivity.syncPeriodicWork(context)
-                    onAllGranted()
                 }
             }
         }
@@ -178,44 +194,45 @@ fun RequiredPermissionsDialog(
         }
     }
 
-    val allGranted = hasNotification && hasBattery && (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || hasExactAlarm)
+    val allGranted =
+        hasNotification &&
+            hasBattery &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || hasExactAlarm)
+    LaunchedEffect(allGranted) { onPermissionsChanged(allGranted) }
 
     if (!allGranted && !isDismissed) {
         Dialog(
             onDismissRequest = { isDismissed = true },
-            properties = DialogProperties(
-                dismissOnBackPress = true,
-                dismissOnClickOutside = false
-            )
+            properties =
+                DialogProperties(
+                    dismissOnBackPress = true,
+                    dismissOnClickOutside = false,
+                ),
         ) {
             Surface(
-                modifier = modifier
-                    .fillMaxWidth()
-                    .padding(8.dp),
+                modifier = modifier.fillMaxWidth().padding(8.dp),
                 shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 6.dp
+                tonalElevation = 6.dp,
             ) {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(24.dp)
+                    modifier = Modifier.fillMaxWidth().padding(24.dp),
                 ) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center
+                            modifier =
+                                Modifier.size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.NotificationsActive,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(26.dp)
+                                modifier = Modifier.size(26.dp),
                             )
                         }
                         Spacer(modifier = Modifier.width(16.dp))
@@ -223,12 +240,12 @@ fun RequiredPermissionsDialog(
                             Text(
                                 text = "Требуются разрешения",
                                 style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
                             )
                             Text(
                                 text = "Для своевременных уведомлений",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
@@ -236,9 +253,10 @@ fun RequiredPermissionsDialog(
                     Spacer(modifier = Modifier.height(16.dp))
 
                     Text(
-                        text = "Чтобы письма приходили мгновенно, а почта не засыпала в фоне, приложению необходимы следующие разрешения:",
+                        text =
+                            "Чтобы письма приходили мгновенно, а почта не засыпала в фоне, приложению необходимы следующие разрешения:",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
                     Spacer(modifier = Modifier.height(20.dp))
@@ -255,7 +273,7 @@ fun RequiredPermissionsDialog(
                             } else {
                                 PermissionUtils.openNotificationSettings(context)
                             }
-                        }
+                        },
                     )
 
                     Spacer(modifier = Modifier.height(12.dp))
@@ -268,7 +286,7 @@ fun RequiredPermissionsDialog(
                         isGranted = hasBattery,
                         onGrantClick = {
                             PermissionUtils.requestIgnoreBatteryOptimization(context)
-                        }
+                        },
                     )
 
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -282,7 +300,7 @@ fun RequiredPermissionsDialog(
                             isGranted = hasExactAlarm,
                             onGrantClick = {
                                 PermissionUtils.requestExactAlarmPermission(context)
-                            }
+                            },
                         )
                     }
 
@@ -291,10 +309,10 @@ fun RequiredPermissionsDialog(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         TextButton(
-                            onClick = { isDismissed = true }
+                            onClick = { isDismissed = true },
                         ) {
                             Text("Позже")
                         }
@@ -305,16 +323,20 @@ fun RequiredPermissionsDialog(
                             onClick = {
                                 if (!hasNotification) {
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                        notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        notificationLauncher.launch(
+                                            Manifest.permission.POST_NOTIFICATIONS,
+                                        )
                                     } else {
                                         PermissionUtils.openNotificationSettings(context)
                                     }
                                 } else if (!hasBattery) {
                                     PermissionUtils.requestIgnoreBatteryOptimization(context)
-                                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasExactAlarm) {
+                                } else if (
+                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasExactAlarm
+                                ) {
                                     PermissionUtils.requestExactAlarmPermission(context)
                                 }
-                            }
+                            },
                         ) {
                             Text("Разрешить")
                         }
@@ -331,24 +353,22 @@ private fun PermissionItemRow(
     title: String,
     description: String,
     isGranted: Boolean,
-    onGrantClick: () -> Unit
+    onGrantClick: () -> Unit,
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = if (isGranted) Color(0xFF4CAF50) else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(24.dp),
             )
 
             Spacer(modifier = Modifier.width(12.dp))
@@ -357,13 +377,13 @@ private fun PermissionItemRow(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
                 )
                 Text(
                     text = description,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 12.sp
+                    fontSize = 12.sp,
                 )
             }
 
@@ -372,30 +392,30 @@ private fun PermissionItemRow(
             if (isGranted) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Default.CheckCircle,
                         contentDescription = "Разрешено",
                         tint = Color(0xFF4CAF50),
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = "Выдано",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF4CAF50)
+                        color = Color(0xFF4CAF50),
                     )
                 }
             } else {
                 FilledTonalButton(
                     onClick = onGrantClick,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 ) {
                     Text(
                         text = "Включить",
-                        style = MaterialTheme.typography.labelMedium
+                        style = MaterialTheme.typography.labelMedium,
                     )
                 }
             }

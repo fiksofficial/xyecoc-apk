@@ -12,12 +12,12 @@ import com.xyecoc.mail.data.local.entity.PendingAction
 import com.xyecoc.mail.data.model.*
 import com.xyecoc.mail.util.INetworkMonitor
 import com.xyecoc.mail.util.SecurePrefs
+import kotlin.math.min
+import kotlin.random.Random
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlin.math.min
-import kotlin.random.Random
 
 class OfflineActionDispatcher(
     private val context: Context,
@@ -27,7 +27,7 @@ class OfflineActionDispatcher(
     private val networkMonitor: INetworkMonitor,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val gson: Gson = Gson(),
-    private val outboxAttachmentManager: OutboxAttachmentManager = OutboxAttachmentManager(context)
+    private val outboxAttachmentManager: OutboxAttachmentManager = OutboxAttachmentManager(context),
 ) {
     private val dispatchMutex = Mutex()
 
@@ -77,19 +77,27 @@ class OfflineActionDispatcher(
                 }
                 is ExecutionResult.RetryableError -> {
                     val backoffMs = calculateBackoffMs(action.retryCount)
-                    Log.w(TAG, "Action ${action.id} failed with retryable error: ${result.message}. Backoff: ${backoffMs}ms")
-                    db.pendingActionDao().markFailedRetryable(
-                        id = action.id,
-                        status = ActionStatus.FAILED_RETRYABLE.name,
-                        attemptAt = System.currentTimeMillis() + backoffMs,
-                        error = result.message
+                    Log.w(
+                        TAG,
+                        "Action ${action.id} failed with retryable error: ${result.message}. Backoff: ${backoffMs}ms",
                     )
+                    db.pendingActionDao()
+                        .markFailedRetryable(
+                            id = action.id,
+                            status = ActionStatus.FAILED_RETRYABLE.name,
+                            attemptAt = System.currentTimeMillis() + backoffMs,
+                            error = result.message,
+                        )
                     break
                 }
                 is ExecutionResult.PermanentError -> {
-                    Log.e(TAG, "Action ${action.id} failed permanently: ${result.message}. Rolling back optimistic state.")
+                    Log.e(
+                        TAG,
+                        "Action ${action.id} failed permanently: ${result.message}. Rolling back optimistic state.",
+                    )
                     reconcileFailedAction(action, result.message)
-                    db.pendingActionDao().updateStatus(action.id, ActionStatus.FAILED_PERMANENT.name)
+                    db.pendingActionDao()
+                        .updateStatus(action.id, ActionStatus.FAILED_PERMANENT.name)
                 }
             }
         }
@@ -97,64 +105,71 @@ class OfflineActionDispatcher(
     }
 
     private suspend fun executeAction(action: PendingAction): ExecutionResult {
-        val token = prefs.getToken() ?: return ExecutionResult.PermanentError("No auth token available")
+        val token =
+            prefs.getToken() ?: return ExecutionResult.PermanentError("No auth token available")
 
         return try {
             when (ActionType.valueOf(action.actionType)) {
                 ActionType.MAIL_ACTION -> {
                     val payload = gson.fromJson(action.payloadJson, MailActionPayload::class.java)
                     val normalizedValue = normalizeActionValue(payload.value)
-                    val req = RequestPayload(
-                        service = "mail",
-                        action = "mail-action",
-                        token = token,
-                        pageId = payload.folder?.let { "/$it/" },
-                        data = mapOf(
-                            "id" to payload.mailId,
-                            "action" to payload.action,
-                            "value" to normalizedValue
+                    val req =
+                        RequestPayload(
+                            service = "mail",
+                            action = "mail-action",
+                            token = token,
+                            pageId = payload.folder?.let { "/$it/" },
+                            data =
+                                mapOf(
+                                    "id" to payload.mailId,
+                                    "action" to payload.action,
+                                    "value" to normalizedValue,
+                                ),
                         )
-                    )
                     val resp = api.request(req, object : TypeToken<ApiResponse<Any>>() {})
                     classifyResponse(resp)
                 }
 
                 ActionType.BATCH_DELETE -> {
                     val payload = gson.fromJson(action.payloadJson, BatchDeletePayload::class.java)
-                    val req = RequestPayload(
-                        service = "mail",
-                        action = "mail-action",
-                        token = token,
-                        pageId = payload.folder?.let { "/$it/" },
-                        data = mapOf(
-                            "id" to payload.mailIds.joinToString(","),
-                            "action" to "delete",
-                            "value" to null
+                    val req =
+                        RequestPayload(
+                            service = "mail",
+                            action = "mail-action",
+                            token = token,
+                            pageId = payload.folder?.let { "/$it/" },
+                            data =
+                                mapOf(
+                                    "id" to payload.mailIds.joinToString(","),
+                                    "action" to "delete",
+                                    "value" to null,
+                                ),
                         )
-                    )
                     val resp = api.request(req, object : TypeToken<ApiResponse<Any>>() {})
                     classifyResponse(resp)
                 }
 
                 ActionType.MARK_ALL_READ -> {
                     val payload = gson.fromJson(action.payloadJson, MarkAllReadPayload::class.java)
-                    val req = RequestPayload(
-                        service = "mail",
-                        action = "read-all",
-                        token = token,
-                        pageId = "/${payload.folder}/"
-                    )
+                    val req =
+                        RequestPayload(
+                            service = "mail",
+                            action = "read-all",
+                            token = token,
+                            pageId = "/${payload.folder}/",
+                        )
                     val resp = api.request(req, object : TypeToken<ApiResponse<Any>>() {})
                     classifyResponse(resp)
                 }
 
                 ActionType.SEND_MAIL -> {
                     val payload = gson.fromJson(action.payloadJson, SendMailPayload::class.java)
-                    val attachesMapped = payload.attachments.map { meta ->
-                        val base64 = outboxAttachmentManager.loadAttachmentAsBase64(meta)
-                        require(base64.isNotEmpty()) { "Attachment is empty: ${meta.fileName}" }
-                        mapOf("filename" to meta.fileName, "content" to base64)
-                    }
+                    val attachesMapped =
+                        payload.attachments.map { meta ->
+                            val base64 = outboxAttachmentManager.loadAttachmentAsBase64(meta)
+                            require(base64.isNotEmpty()) { "Attachment is empty: ${meta.fileName}" }
+                            mapOf("filename" to meta.fileName, "content" to base64)
+                        }
                     val req = createSendRequest(payload, token, attachesMapped)
                     val resp = api.request(req, object : TypeToken<ApiResponse<Any>>() {})
                     val outcome = classifyResponse(resp)
@@ -165,33 +180,38 @@ class OfflineActionDispatcher(
                 }
 
                 ActionType.REPORT_VIOLATION -> {
-                    val payload = gson.fromJson(action.payloadJson, ReportViolationPayload::class.java)
-                    val req = RequestPayload(
-                        service = "mail",
-                        action = "mail-action",
-                        token = token,
-                        data = mapOf(
-                            "id" to payload.mailId,
-                            "action" to "violation",
-                            "value" to payload.violationType
+                    val payload =
+                        gson.fromJson(action.payloadJson, ReportViolationPayload::class.java)
+                    val req =
+                        RequestPayload(
+                            service = "mail",
+                            action = "mail-action",
+                            token = token,
+                            data =
+                                mapOf(
+                                    "id" to payload.mailId,
+                                    "action" to "violation",
+                                    "value" to payload.violationType,
+                                ),
                         )
-                    )
                     val resp = api.request(req, object : TypeToken<ApiResponse<Any>>() {})
                     classifyResponse(resp)
                 }
 
                 ActionType.BLOCK_SENDER -> {
                     val payload = gson.fromJson(action.payloadJson, BlockSenderPayload::class.java)
-                    val req = RequestPayload(
-                        service = "mail",
-                        action = "mail-action",
-                        token = token,
-                        data = mapOf(
-                            "id" to payload.mailId,
-                            "action" to "block",
-                            "value" to null
+                    val req =
+                        RequestPayload(
+                            service = "mail",
+                            action = "mail-action",
+                            token = token,
+                            data =
+                                mapOf(
+                                    "id" to payload.mailId,
+                                    "action" to "block",
+                                    "value" to null,
+                                ),
                         )
-                    )
                     val resp = api.request(req, object : TypeToken<ApiResponse<Any>>() {})
                     classifyResponse(resp)
                 }
@@ -207,8 +227,12 @@ class OfflineActionDispatcher(
         } else {
             val msg = resp.error ?: resp.message ?: "Unknown error"
             val status = resp.httpStatusCode
-            if ((status != null && status in 400..499 && status != 429) ||
-                (status == null && (msg.contains("invalid") || msg.contains("denied") || msg.contains("not found")))
+            if (
+                (status != null && status in 400..499 && status != 429) ||
+                    (status == null &&
+                        (msg.contains("invalid") ||
+                            msg.contains("denied") ||
+                            msg.contains("not found")))
             ) {
                 ExecutionResult.PermanentError(msg)
             } else {
@@ -226,17 +250,19 @@ class OfflineActionDispatcher(
                     db.mailDao().insertMail(restoredMail)
                 }
                 ActionType.BATCH_DELETE -> {
-                    val restoredList = gson.fromJson<List<MailItem>>(
-                        snapshot,
-                        object : TypeToken<List<MailItem>>() {}.type
-                    )
+                    val restoredList =
+                        gson.fromJson<List<MailItem>>(
+                            snapshot,
+                            object : TypeToken<List<MailItem>>() {}.type,
+                        )
                     db.mailDao().insertMails(restoredList)
                 }
                 ActionType.MARK_ALL_READ -> {
-                    val unreadIds = gson.fromJson<List<Long>>(
-                        snapshot,
-                        object : TypeToken<List<Long>>() {}.type
-                    )
+                    val unreadIds =
+                        gson.fromJson<List<Long>>(
+                            snapshot,
+                            object : TypeToken<List<Long>>() {}.type,
+                        )
                     for (id in unreadIds) {
                         db.mailDao().updateReadStatus(id, false)
                     }
@@ -261,7 +287,9 @@ class OfflineActionDispatcher(
 
     sealed interface ExecutionResult {
         object Success : ExecutionResult
+
         data class RetryableError(val message: String) : ExecutionResult
+
         data class PermanentError(val message: String) : ExecutionResult
     }
 
@@ -270,41 +298,48 @@ class OfflineActionDispatcher(
 
         /**
          * Gson deserializes untyped numeric JSON values (e.g. a folder id stored in
-         * MailActionPayload.value) as Double. Convert integral values back to Long so the
-         * server receives `"value": 5` instead of `"value": 5.0`.
+         * MailActionPayload.value) as Double. Convert integral values back to Long so the server
+         * receives `"value": 5` instead of `"value": 5.0`.
          */
-        internal fun normalizeActionValue(value: Any?): Any? = when (value) {
-            is Double -> if (!value.isNaN() && !value.isInfinite() && value % 1.0 == 0.0) value.toLong() else value
-            is Float -> if (!value.isNaN() && !value.isInfinite() && value % 1.0f == 0.0f) value.toLong() else value
-            else -> value
-        }
+        internal fun normalizeActionValue(value: Any?): Any? =
+            when (value) {
+                is Double ->
+                    if (!value.isNaN() && !value.isInfinite() && value % 1.0 == 0.0) value.toLong()
+                    else value
+                is Float ->
+                    if (!value.isNaN() && !value.isInfinite() && value % 1.0f == 0.0f)
+                        value.toLong()
+                    else value
+                else -> value
+            }
 
         internal fun createSendRequest(
             payload: SendMailPayload,
             token: String,
-            attachments: List<Map<String, String>>
+            attachments: List<Map<String, String>>,
         ): RequestPayload {
-            val isReply = payload.replyToMailId != null
+            val isReply = payload.replyToMailId != null && !payload.isDraft
             val cleanFrom = payload.from?.takeIf { it.isNotBlank() }
-            val sendData = buildMap<String, Any?> {
-                put("message", payload.messageHtml)
-                put("attaches", attachments)
-                if (cleanFrom != null) {
-                    put("from", cleanFrom)
-                }
-                if (isReply) {
-                    put("mail_id", payload.replyToMailId)
-                    if (payload.recipients.isNotEmpty()) {
-                        put("users", payload.recipients.joinToString(","))
+            val sendData =
+                buildMap<String, Any?> {
+                    put("message", payload.messageHtml)
+                    put("attaches", attachments)
+                    if (cleanFrom != null) {
+                        put("from", cleanFrom)
                     }
-                    if (payload.subject.isNotBlank()) {
+                    if (isReply) {
+                        put("mail_id", payload.replyToMailId)
+                        if (payload.recipients.isNotEmpty()) {
+                            put("users", payload.recipients.joinToString(","))
+                        }
+                        if (payload.subject.isNotBlank()) {
+                            put("subject", payload.subject)
+                        }
+                    } else {
+                        put("users", payload.recipients.joinToString(","))
                         put("subject", payload.subject)
                     }
-                } else {
-                    put("users", payload.recipients.joinToString(","))
-                    put("subject", payload.subject)
                 }
-            }
             return RequestPayload(
                 service = "mail",
                 action = if (isReply) "reply-confirm" else "message-new",
@@ -312,7 +347,7 @@ class OfflineActionDispatcher(
                 params = cleanFrom?.let { mapOf("from" to it) },
                 draft = if (payload.isDraft) true else null,
                 draftId = payload.draftId.takeUnless { payload.isDraft || isReply },
-                data = sendData
+                data = sendData,
             )
         }
     }

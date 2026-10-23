@@ -324,7 +324,7 @@ data class ApiResponse<T>(
     }
 
     fun getTwoFactorQrData(): TwoFactorQrData? {
-        if (qr == null || secret == null) return null
+        if (qr == null || secret.isNullOrBlank()) return null
         return TwoFactorQrData(secret, qr, qrImage ?: "")
     }
 }

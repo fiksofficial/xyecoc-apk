@@ -11,247 +11,218 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.viewmodel.compose.viewModel
-import com.xyecoc.mail.ui.viewmodel.SupportViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.xyecoc.mail.ui.components.*
+import com.xyecoc.mail.ui.viewmodel.SupportViewModel
+import com.xyecoc.mail.util.ExternalLinks
 
 @Composable
-fun SupportScreen(
-    onNavigateBack: () -> Unit,
-    viewModel: SupportViewModel = viewModel()
-) {
+fun SupportScreen(onNavigateBack: () -> Unit, viewModel: SupportViewModel = viewModel()) {
     val feedbacks by viewModel.feedbacks.collectAsStateWithLifecycle()
-    val isSending by viewModel.isSending.collectAsStateWithLifecycle()
-    var showCreateDialog by remember { mutableStateOf(false) }
+    val loading by viewModel.isLoading.collectAsStateWithLifecycle()
+    val error by viewModel.loadError.collectAsStateWithLifecycle()
+    val sending by viewModel.isSending.collectAsStateWithLifecycle()
+    var create by rememberSaveable { mutableStateOf(false) }
+    var type by rememberSaveable { mutableStateOf("question") }
+    var subject by rememberSaveable { mutableStateOf("") }
+    var message by rememberSaveable { mutableStateOf("") }
+    var sendError by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
-
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("Служба поддержки") },
-                navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Назад")
-                    }
-                },
-                actions = {
-                    IconButton(onClick = viewModel::refresh) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Обновить")
-                    }
+            AppBackBar("Поддержка", onNavigateBack) {
+                IconButton(viewModel::refresh, enabled = !loading) {
+                    Icon(Icons.Default.Refresh, "Обновить обращения")
                 }
-            )
+            }
         },
         floatingActionButton = {
             ExtendedFloatingActionButton(
-                onClick = { showCreateDialog = true },
-                icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                text = { Text("Создать обращение") }
+                onClick = { create = true },
+                icon = { Icon(Icons.Default.Add, null) },
+                text = { Text("Задать вопрос") },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
             )
-        }
+        },
     ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
+        LazyColumn(
+            Modifier.fillMaxSize().padding(padding),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 112.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
-            ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Text(
-                        "Быстрая связь через Telegram",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                runCatching {
-                                    context.startActivity(
-                                        android.content.Intent(
-                                            android.content.Intent.ACTION_VIEW,
-                                            android.net.Uri.parse("https://t.me/m/cvuQusUtYzZk")
-                                        )
-                                    )
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Поддержка", style = MaterialTheme.typography.labelMedium)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                runCatching {
-                                    context.startActivity(
-                                        android.content.Intent(
-                                            android.content.Intent.ACTION_VIEW,
-                                            android.net.Uri.parse("https://t.me/m/0asmI6p2OWU0")
-                                        )
-                                    )
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Доступ к отправке", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                }
-            }
-
-            if (feedbacks.isEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
+            item {
+                SectionLabel("Есть вопрос?")
+                Text(
+                    "Мы рядом.",
+                    style = MaterialTheme.typography.displaySmall,
+                    modifier = Modifier.padding(vertical = 12.dp),
+                )
+                Text(
+                    "Поможем разобраться с почтой и выслушаем ваши идеи.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(24.dp))
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(Modifier.fillMaxWidth().padding(20.dp)) {
                         Icon(
                             Icons.Default.SupportAgent,
-                            contentDescription = null,
-                            modifier = Modifier.size(64.dp),
-                            tint = MaterialTheme.colorScheme.primary
+                            null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
                         )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text("У вас пока нет обращений", style = MaterialTheme.typography.titleMedium)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text("Нажмите кнопку ниже, чтобы задать вопрос или сообщить о проблеме", style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.height(16.dp))
+                        Text("Удобнее в Telegram?", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Быстрая связь с нашей командой",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        TextButton(
+                            {
+                                if (!ExternalLinks.open(context, "https://t.me/m/cvuQusUtYzZk"))
+                                    Toast.makeText(
+                                            context,
+                                            "Не удалось открыть Telegram",
+                                            Toast.LENGTH_SHORT,
+                                        )
+                                        .show()
+                            },
+                        ) {
+                            Text("Открыть Telegram")
+                            Spacer(Modifier.width(8.dp))
+                            Icon(Icons.Default.NorthEast, null, Modifier.size(16.dp))
+                        }
+                        TextButton({ ExternalLinks.open(context, "https://t.me/m/0asmI6p2OWU0") }) {
+                            Text("Запросить доступ к отправке")
+                        }
                     }
                 }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 16.dp)
+                Spacer(Modifier.height(24.dp))
+                SectionLabel("Мои обращения")
+            }
+            if (loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            if (error != null) item { MessageStrip(error.orEmpty(), true) }
+            if (!loading && feedbacks.isEmpty())
+                item {
+                    Text(
+                        "Пока без вопросов. Новые обращения и ответы поддержки появятся здесь.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            items(feedbacks, key = { it.id }) { ticket ->
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surface,
                 ) {
-                    items(feedbacks, key = { it.id }) { item ->
-                    Card(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                        shape = RoundedCornerShape(12.dp)
+                    Column(
+                        Modifier.fillMaxWidth().padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer
-                                ) {
-                                    val typeLabel = when (item.type) {
-                                        "bug" -> "Баг"
-                                        "payment" -> "Оплата"
-                                        else -> "Вопрос"
-                                    }
-                                    Text(
-                                        typeLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
-                                Text(item.updatedAt.split("T").firstOrNull() ?: "", style = MaterialTheme.typography.bodySmall)
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(item.subject, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(item.message, style = MaterialTheme.typography.bodyMedium)
-
-                            if (!item.support.isNullOrBlank()) {
-                                Spacer(modifier = Modifier.height(12.dp))
-                                HorizontalDivider()
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text("Ответ поддержки:", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                                Text(item.support, style = MaterialTheme.typography.bodyMedium)
-                            }
+                        SectionLabel(
+                            when (ticket.type) {
+                                "bug" -> "Ошибка"
+                                "payment" -> "Оплата"
+                                else -> "Вопрос"
+                            },
+                        )
+                        Text(ticket.subject, style = MaterialTheme.typography.titleMedium)
+                        Text(ticket.message, style = MaterialTheme.typography.bodyMedium)
+                        if (!ticket.support.isNullOrBlank()) {
+                            HorizontalDivider()
+                            Text(
+                                "Ответ команды",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(ticket.support, style = MaterialTheme.typography.bodyMedium)
                         }
+                        Text(
+                            ticket.updatedAt.substringBefore('T'),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
         }
-        }
-
-        if (showCreateDialog) {
-            var type by remember { mutableStateOf("question") }
-            var subject by remember { mutableStateOf("") }
-            var message by remember { mutableStateOf("") }
-
-            AlertDialog(
-                onDismissRequest = { showCreateDialog = false },
-                title = { Text("Новое обращение") },
-                text = {
-                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                        Text("Тип обращения:", style = MaterialTheme.typography.labelMedium)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("question" to "Вопрос", "bug" to "Баг", "payment" to "Оплата").forEach { (t, label) ->
-                                FilterChip(
-                                    selected = type == t,
-                                    onClick = { type = t },
-                                    label = { Text(label) }
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        OutlinedTextField(
-                            value = subject,
-                            onValueChange = { subject = it },
-                            label = { Text("Тема") },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp)
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = message,
-                            onValueChange = { message = it },
-                            label = { Text("Описание проблемы") },
-                            minLines = 4,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp)
-                        )
-                    }
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            if (subject.isNotBlank() && message.isNotBlank()) {
-                                viewModel.createTicket(
-                                    type = type,
-                                    subject = subject,
-                                    message = message,
-                                    onSuccess = {
-                                        showCreateDialog = false
-                                        Toast.makeText(context, "Обращение создано", Toast.LENGTH_SHORT).show()
-                                    },
-                                    onError = { err ->
-                                        Toast.makeText(context, err, Toast.LENGTH_LONG).show()
-                                    }
-                                )
-                            }
-                        },
-                        enabled = !isSending && subject.isNotBlank() && message.isNotBlank()
-                    ) {
-                        Text("Отправить")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showCreateDialog = false }) {
-                        Text("Отмена")
-                    }
-                }
-            )
-        }
     }
+    val sheetState =
+        rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { !sending || it != SheetValue.Hidden },
+        )
+    if (create)
+        ModalBottomSheet(
+            onDismissRequest = { create = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface,
+        ) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text("Чем можем помочь?", style = MaterialTheme.typography.headlineMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("question" to "Вопрос", "bug" to "Ошибка", "payment" to "Оплата")
+                        .forEach { (value, title) ->
+                            FilterChip(type == value, { type = value }, label = { Text(title) })
+                        }
+                }
+                OutlinedTextField(
+                    subject,
+                    { subject = it },
+                    label = { Text("Коротко о вопросе") },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !sending,
+                )
+                OutlinedTextField(
+                    message,
+                    { message = it },
+                    label = { Text("Расскажите подробнее") },
+                    minLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !sending,
+                )
+                if (sendError != null) MessageStrip(sendError.orEmpty(), true)
+                Button(
+                    onClick = {
+                        sendError = null
+                        viewModel.createTicket(
+                            type,
+                            subject.trim(),
+                            message.trim(),
+                            {
+                                create = false
+                                subject = ""
+                                message = ""
+                            },
+                            { sendError = it },
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                    enabled = !sending && subject.isNotBlank() && message.isNotBlank(),
+                ) {
+                    if (sending)
+                        CircularProgressIndicator(
+                            Modifier.size(22.dp),
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            strokeWidth = 2.dp,
+                        )
+                    else Text("Отправить обращение")
+                }
+            }
+        }
 }

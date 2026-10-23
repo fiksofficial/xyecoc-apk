@@ -15,7 +15,7 @@ data class PendingComposeData(
     val to: String = "",
     val subject: String = "",
     val body: String = "",
-    val attachmentUris: List<Uri> = emptyList()
+    val attachmentUris: List<Uri> = emptyList(),
 )
 
 object MailIntentHandler {
@@ -31,24 +31,27 @@ object MailIntentHandler {
         if (intent == null) return
 
         // 1. Check for notification click with mail_id
-        val mailId = when {
-            intent.hasExtra(NotificationActionReceiver.EXTRA_MAIL_ID) ->
-                intent.getLongExtra(NotificationActionReceiver.EXTRA_MAIL_ID, -1L)
-            intent.hasExtra("mail_id") ->
-                intent.getLongExtra("mail_id", -1L)
-            intent.hasExtra("mailId") ->
-                intent.getStringExtra("mailId")?.toLongOrNull() ?: -1L
-            else -> -1L
-        }
+        val mailId =
+            when {
+                intent.hasExtra(NotificationActionReceiver.EXTRA_MAIL_ID) ->
+                    intent.getLongExtra(NotificationActionReceiver.EXTRA_MAIL_ID, -1L)
+                intent.hasExtra("mail_id") -> intent.getLongExtra("mail_id", -1L)
+                intent.hasExtra("mailId") -> intent.getStringExtra("mailId")?.toLongOrNull() ?: -1L
+                else -> -1L
+            }
         if (mailId > 0) {
             _pendingMailId.value = mailId
         }
 
-        // 2. Check for mailto: or mailto:// and "Отправить с помощью" (ACTION_SEND / ACTION_SEND_MULTIPLE)
+        // 2. Check for mailto: or mailto:// and "Отправить с помощью" (ACTION_SEND /
+        // ACTION_SEND_MULTIPLE)
         val parsedCompose = parseIntent(intent, context)
         if (parsedCompose != null) {
             _pendingCompose.value = parsedCompose
-            Log.d(TAG, "Parsed pending compose data: to=${parsedCompose.to}, subject=${parsedCompose.subject}, attachments=${parsedCompose.attachmentUris.size}")
+            Log.d(
+                TAG,
+                "Parsed pending compose data: to=${parsedCompose.to}, subject=${parsedCompose.subject}, attachments=${parsedCompose.attachmentUris.size}",
+            )
         }
     }
 
@@ -73,7 +76,11 @@ object MailIntentHandler {
         val data = intent.data
 
         // 1. Check mailto: and mailto:// via ACTION_VIEW or ACTION_SENDTO
-        if ((action == Intent.ACTION_VIEW || action == Intent.ACTION_SENDTO) && data != null && data.scheme.equals("mailto", ignoreCase = true)) {
+        if (
+            (action == Intent.ACTION_VIEW || action == Intent.ACTION_SENDTO) &&
+                data != null &&
+                data.scheme.equals("mailto", ignoreCase = true)
+        ) {
             return parseMailtoUri(data)
         }
 
@@ -82,15 +89,21 @@ object MailIntentHandler {
             val to = extractEmails(intent)
             val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT) ?: ""
             val body = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() ?: ""
-            val streamUri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            val streamUri =
+                IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
             val attachments = if (streamUri != null) listOf(streamUri) else emptyList()
 
-            if (to.isNotBlank() || subject.isNotBlank() || body.isNotBlank() || attachments.isNotEmpty()) {
+            if (
+                to.isNotBlank() ||
+                    subject.isNotBlank() ||
+                    body.isNotBlank() ||
+                    attachments.isNotEmpty()
+            ) {
                 return PendingComposeData(
                     to = to,
                     subject = subject,
                     body = body,
-                    attachmentUris = attachments
+                    attachmentUris = attachments,
                 )
             }
         }
@@ -100,14 +113,24 @@ object MailIntentHandler {
             val to = extractEmails(intent)
             val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT) ?: ""
             val body = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() ?: ""
-            val streamUris = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java) ?: emptyList<Uri>()
+            val streamUris =
+                IntentCompat.getParcelableArrayListExtra(
+                    intent,
+                    Intent.EXTRA_STREAM,
+                    Uri::class.java,
+                ) ?: emptyList<Uri>()
 
-            if (to.isNotBlank() || subject.isNotBlank() || body.isNotBlank() || streamUris.isNotEmpty()) {
+            if (
+                to.isNotBlank() ||
+                    subject.isNotBlank() ||
+                    body.isNotBlank() ||
+                    streamUris.isNotEmpty()
+            ) {
                 return PendingComposeData(
                     to = to,
                     subject = subject,
                     body = body,
-                    attachmentUris = streamUris
+                    attachmentUris = streamUris,
                 )
             }
         }
@@ -123,11 +146,12 @@ object MailIntentHandler {
         val queryCc = uri.getQueryParameter("cc") ?: ""
 
         // Extract raw recipient part from mailto:... or mailto://...
-        var rawAddress = when {
-            uriString.startsWith("mailto://", ignoreCase = true) -> uriString.substring(9)
-            uriString.startsWith("mailto:", ignoreCase = true) -> uriString.substring(7)
-            else -> uri.schemeSpecificPart ?: ""
-        }
+        var rawAddress =
+            when {
+                uriString.startsWith("mailto://", ignoreCase = true) -> uriString.substring(9)
+                uriString.startsWith("mailto:", ignoreCase = true) -> uriString.substring(7)
+                else -> uri.schemeSpecificPart ?: ""
+            }
 
         rawAddress = rawAddress.substringBefore("?").trim()
         while (rawAddress.startsWith("/")) {
@@ -149,7 +173,7 @@ object MailIntentHandler {
         return PendingComposeData(
             to = finalTo,
             subject = subject,
-            body = body
+            body = body,
         )
     }
 
@@ -160,7 +184,9 @@ object MailIntentHandler {
             intent.getStringArrayListExtra(Intent.EXTRA_EMAIL)?.let { emailsList.addAll(it) }
         }
         if (emailsList.isEmpty()) {
-            intent.getStringExtra(Intent.EXTRA_EMAIL)?.let { if (it.isNotBlank()) emailsList.add(it) }
+            intent.getStringExtra(Intent.EXTRA_EMAIL)?.let {
+                if (it.isNotBlank()) emailsList.add(it)
+            }
         }
         return emailsList.filter { it.isNotBlank() }.joinToString(", ")
     }
@@ -171,7 +197,8 @@ object MailIntentHandler {
             val contentResolver = context.contentResolver
             contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) {
-                    val nameIndex = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    val nameIndex =
+                        cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
                     if (nameIndex != -1) {
                         name = cursor.getString(nameIndex) ?: name
                     }
@@ -188,12 +215,20 @@ object MailIntentHandler {
                 val bytes = inputStream.readBytes()
                 val maxSizeMb = RemoteConfigManager.maxAttachmentSizeMb
                 if (bytes.size > maxSizeMb * 1024 * 1024) {
-                    Log.w(TAG, "File $name is too large: ${bytes.size} bytes > limit ${maxSizeMb}MB")
+                    Log.w(
+                        TAG,
+                        "File $name is too large: ${bytes.size} bytes > limit ${maxSizeMb}MB",
+                    )
                     return null
                 }
                 val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
                 val extension = name.substringAfterLast('.', "")
-                Attachment(fileName = name, extension = extension, content = base64)
+                Attachment(
+                    fileName = name,
+                    fileSize = bytes.size.toLong(),
+                    extension = extension,
+                    content = base64,
+                )
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error loading attachment from $uri", e)
