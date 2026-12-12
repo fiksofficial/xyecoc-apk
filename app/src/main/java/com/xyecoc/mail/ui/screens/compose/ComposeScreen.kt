@@ -14,6 +14,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -28,9 +29,6 @@ import com.xyecoc.mail.XyecocApp
 import com.xyecoc.mail.ui.components.*
 import com.xyecoc.mail.ui.viewmodel.ComposeViewModel
 import com.xyecoc.mail.util.*
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @Composable
 fun ComposeScreen(
@@ -47,24 +45,35 @@ fun ComposeScreen(
     val loadingDraft by viewModel.isLoadingDraft.collectAsStateWithLifecycle()
     val draftError by viewModel.draftLoadError.collectAsStateWithLifecycle()
     val signature by viewModel.signature.collectAsStateWithLifecycle()
-    val aliases by viewModel.aliases.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val primaryEmail = remember { XyecocApp.instance.securePrefs.getEmail().orEmpty() }
     val pending = remember { MailIntentHandler.consumePending() }
-    var loadingAttachment by remember { mutableStateOf(false) }
-    var senderMenu by remember { mutableStateOf(false) }
-    var closeDialog by remember { mutableStateOf(false) }
+    val loadingAttachment by viewModel.importing.collectAsStateWithLifecycle()
+    val attachmentError by viewModel.attachmentError.collectAsStateWithLifecycle()
+    val snackbar = remember { SnackbarHostState() }
+    var noSubjectDialog by rememberSaveable { mutableStateOf(false) }
+    var closeDialog by rememberSaveable { mutableStateOf(false) }
     var deniedDialog by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val rc = RemoteConfigManager
     val tick by rc.configUpdates.collectAsStateWithLifecycle()
-    val dirty =
-        draft.recipients.isNotBlank() ||
-            draft.subject.isNotBlank() ||
-            draft.body.isNotBlank() ||
-            draft.attachments.isNotEmpty()
-    val close = { if (dirty && !sending) closeDialog = true else if (!sending) onNavigateBack() }
+    val draftsEnabled = remember(tick) { rc.draftsEnabled }
+    val attachmentsEnabled = remember(tick) { rc.attachmentsEnabled }
+    val hasContent = draft.recipients.isNotBlank() || draft.subject.isNotBlank() ||
+        draft.body.isNotBlank() || draft.attachments.isNotEmpty()
+    val dirty = if (draftId != null) viewModel.savedDraft != null && draft != viewModel.savedDraft else hasContent
+    val canEdit = !sending && !loadingDraft && draftError == null
+    val canSubmit = canEdit && !loadingAttachment
+    val close = {
+        if (!sending) {
+            if (dirty || loadingAttachment) closeDialog = true else onNavigateBack()
+        }
+    }
+    LaunchedEffect(error, attachmentError) {
+        val message = error ?: attachmentError ?: return@LaunchedEffect
+        snackbar.showSnackbar(message, withDismissAction = true, duration = SnackbarDuration.Long)
+        if (error != null) error = null else viewModel.clearAttachmentError()
+    }
     BackHandler { close() }
     LaunchedEffect(Unit) {
         if (draftId != null) {
@@ -83,54 +92,13 @@ fun ComposeScreen(
             body,
             primaryEmail,
         )
-        if (pending != null) {
-            loadingAttachment = true
-            try {
-                for (uri in pending.attachmentUris) {
-                    if (viewModel.draft.value.attachments.size >= rc.maxAttachmentCount) break
-                    val attachment =
-                        withContext(Dispatchers.IO) {
-                            MailIntentHandler.loadAttachmentFromUri(context.applicationContext, uri)
-                        }
-                    if (attachment != null) viewModel.addAttachment(attachment)
-                }
-            } finally {
-                loadingAttachment = false
-            }
-        }
+        pending?.let { viewModel.importAttachments(it.attachmentUris) }
     }
-    val picker =
-        rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-            if (uri != null)
-                scope.launch {
-                    if (draft.attachments.size >= rc.maxAttachmentCount) {
-                        error = "Можно добавить не более ${rc.maxAttachmentCount} файлов"
-                        return@launch
-                    }
-                    loadingAttachment = true
-                    try {
-                        val attachment =
-                            withContext(Dispatchers.IO) {
-                                MailIntentHandler.loadAttachmentFromUri(
-                                    context.applicationContext,
-                                    uri,
-                                )
-                            }
-                        if (attachment == null)
-                            error =
-                                "Не удалось прочитать файл. Максимальный размер — ${rc.maxAttachmentSizeMb} МБ"
-                        else viewModel.addAttachment(attachment)
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        error = "Не удалось прочитать файл"
-                    } finally {
-                        loadingAttachment = false
-                    }
-                }
-        }
-    fun send(isDraft: Boolean) {
-        if (loadingDraft || draftError != null) return
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) {
+        viewModel.importAttachments(it)
+    }
+    fun send(isDraft: Boolean, confirmed: Boolean = false) {
+        if (!canSubmit) return
         error = null
         val count = draft.recipients.split(',', ';').count { it.isNotBlank() }
         if (!isDraft && count == 0) {
@@ -141,6 +109,10 @@ fun ComposeScreen(
             error = "Максимум получателей: ${rc.maxRecipientsCount}"
             return
         }
+        if (!isDraft && draft.subject.isBlank() && !confirmed) {
+            noSubjectDialog = true
+            return
+        }
         viewModel.send(
             recipients = draft.recipients,
             subject = draft.subject,
@@ -148,7 +120,7 @@ fun ComposeScreen(
             attachments = draft.attachments,
             isDraft = isDraft,
             replyToMailId = replyToMailId,
-            from = draft.sender.ifBlank { primaryEmail },
+            from = primaryEmail,
             bodyIsHtml = false,
             draftId = draft.draftId,
             onSuccess = {
@@ -165,19 +137,19 @@ fun ComposeScreen(
     }
     Scaffold(
         modifier = Modifier.imePadding(),
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            AppBackBar(if (replyToMailId != null) "Ваш ответ" else "Новое письмо", close) {
-                if (rc.draftsEnabled)
-                    TextButton(
-                        { send(true) },
-                        enabled =
-                            dirty &&
-                                !sending &&
-                                !loadingAttachment &&
-                                !loadingDraft &&
-                                draftError == null,
-                    ) {
-                        Text("В черновики")
+            AppBackBar(
+                when {
+                    draftId != null -> "Черновик"
+                    replyToMailId != null -> "Ваш ответ"
+                    else -> "Новое письмо"
+                },
+                close,
+            ) {
+                if (draftsEnabled)
+                    IconButton({ send(true) }, enabled = dirty && canSubmit) {
+                        Icon(Icons.Default.Save, "Сохранить черновик")
                     }
             }
         },
@@ -186,28 +158,25 @@ fun ComposeScreen(
                 Row(
                     Modifier.fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (rc.attachmentsEnabled)
+                    if (attachmentsEnabled)
                         FilledTonalIconButton(
                             { picker.launch("*/*") },
-                            enabled = !sending && !loadingAttachment,
-                            modifier = Modifier.size(56.dp),
-                            shape = RoundedCornerShape(18.dp),
+                            enabled = canSubmit,
+                            modifier = Modifier.size(52.dp),
+                            shape = RoundedCornerShape(16.dp),
                         ) {
-                            Icon(Icons.Default.AttachFile, "Прикрепить файл")
+                            BadgedBox(badge = {
+                                if (draft.attachments.isNotEmpty()) Badge { Text(draft.attachments.size.toString()) }
+                            }) { Icon(Icons.Default.AttachFile, "Прикрепить файлы") }
                         }
                     Button(
                         { send(false) },
                         Modifier.weight(1f).heightIn(min = 56.dp),
-                        enabled =
-                            !sending &&
-                                !loadingAttachment &&
-                                !loadingDraft &&
-                                draftError == null &&
-                                draft.recipients.isNotBlank(),
+                        enabled = canSubmit && draft.recipients.isNotBlank(),
                         shape = RoundedCornerShape(18.dp),
                     ) {
                         if (sending)
@@ -217,7 +186,7 @@ fun ComposeScreen(
                                 strokeWidth = 2.dp,
                             )
                         else {
-                            Text("Отправить письмо")
+                            Text("Отправить", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Spacer(Modifier.width(12.dp))
                             Icon(Icons.AutoMirrored.Filled.Send, null, Modifier.size(18.dp))
                         }
@@ -230,10 +199,9 @@ fun ComposeScreen(
             Modifier.fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            SectionLabel(if (replyToMailId != null) "Продолжите разговор" else "Начните разговор")
             if (loadingDraft) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (draftError != null) {
                 MessageStrip(draftError.orEmpty(), true)
@@ -245,46 +213,21 @@ fun ComposeScreen(
                     Text("Повторить загрузку черновика")
                 }
             }
-            if (error != null) MessageStrip(error.orEmpty(), true)
             Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    Box {
-                        TextButton(
-                            { senderMenu = true },
-                            enabled =
-                                aliases.isNotEmpty() &&
-                                    !sending &&
-                                    !loadingDraft &&
-                                    draftError == null,
-                        ) {
-                            Text(
-                                "От: ${draft.sender.ifBlank { primaryEmail }}",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (aliases.isNotEmpty())
-                                Icon(Icons.Default.ExpandMore, null, Modifier.size(18.dp))
-                        }
-                        DropdownMenu(senderMenu, { senderMenu = false }) {
-                            (listOf(primaryEmail) + aliases.map { it.email }).distinct().forEach {
-                                email ->
-                                DropdownMenuItem(
-                                    text = { Text(email) },
-                                    onClick = {
-                                        viewModel.editDraft(sender = email)
-                                        senderMenu = false
-                                    },
-                                )
-                            }
-                        }
-                    }
+                    if (primaryEmail.isNotBlank()) Text(
+                        "От: $primaryEmail",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
                     TextField(
                         draft.recipients,
                         { viewModel.editDraft(recipients = it) },
                         label = { Text("Кому") },
                         placeholder = { Text("email@example.com") },
-                        singleLine = true,
-                        enabled = !sending && !loadingDraft && draftError == null,
+                        maxLines = 3,
+                        enabled = canEdit,
                         keyboardOptions =
                             KeyboardOptions(
                                 keyboardType = KeyboardType.Email,
@@ -300,11 +243,10 @@ fun ComposeScreen(
                     TextField(
                         draft.subject,
                         { viewModel.editDraft(subject = it) },
-                        placeholder = {
-                            Text("Тема письма", style = MaterialTheme.typography.headlineMedium)
-                        },
-                        textStyle = MaterialTheme.typography.headlineMedium,
-                        enabled = !sending && !loadingDraft && draftError == null,
+                        placeholder = { Text("Тема письма") },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.titleLarge,
+                        enabled = canEdit,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                         colors = editorColors(),
                         modifier = Modifier.fillMaxWidth(),
@@ -318,8 +260,8 @@ fun ComposeScreen(
                         { viewModel.editDraft(body = it) },
                         placeholder = { Text("Что хотите рассказать?") },
                         textStyle = MaterialTheme.typography.bodyLarge,
-                        enabled = !sending && !loadingDraft && draftError == null,
-                        minLines = 10,
+                        enabled = canEdit,
+                        minLines = 6,
                         colors = editorColors(),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -327,7 +269,8 @@ fun ComposeScreen(
             }
             if (loadingAttachment) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (draft.attachments.isNotEmpty()) {
-                SectionLabel("Вложения · ${draft.attachments.size}")
+                val totalBytes = draft.attachments.sumOf { it.fileSize }
+                SectionLabel("Вложения · ${draft.attachments.size} · ${DateUtils.formatFileSize(totalBytes)}")
                 draft.attachments.forEachIndexed { index, file ->
                     Surface(
                         color = MaterialTheme.colorScheme.secondaryContainer,
@@ -374,28 +317,44 @@ fun ComposeScreen(
             Spacer(Modifier.height(16.dp))
         }
     }
+    if (noSubjectDialog) {
+        AlertDialog(
+            onDismissRequest = { noSubjectDialog = false },
+            title = { Text("Отправить без темы?") },
+            confirmButton = {
+                TextButton({
+                    noSubjectDialog = false
+                    send(false, confirmed = true)
+                }) { Text("Отправить") }
+            },
+            dismissButton = { TextButton({ noSubjectDialog = false }) { Text("Вернуться") } },
+        )
+    }
     if (closeDialog)
         AlertDialog(
             onDismissRequest = { closeDialog = false },
-            title = { Text("Закончить позже?") },
-            text = { Text("Сохраните письмо в черновиках, чтобы вернуться к нему.") },
+            title = { Text(if (draftsEnabled) "Сохранить изменения?" else "Закрыть письмо?") },
+            text = {
+                Text(
+                    if (draftsEnabled) "К письму можно будет вернуться в черновиках."
+                    else "Несохранённые изменения будут потеряны.",
+                )
+            },
             confirmButton = {
-                if (rc.draftsEnabled)
-                    TextButton(
-                        {
-                            closeDialog = false
-                            send(true)
-                        },
-                        enabled = !loadingAttachment,
-                    ) {
-                        Text("Сохранить")
-                    }
-                else TextButton(onNavigateBack) { Text("Не сохранять") }
+                if (draftsEnabled)
+                    TextButton({
+                        closeDialog = false
+                        send(true)
+                    }, enabled = canSubmit && dirty) { Text("Сохранить") }
+                else TextButton({ closeDialog = false }) { Text("Продолжить") }
             },
             dismissButton = {
-                Row {
-                    TextButton({ closeDialog = false }) { Text("Продолжить") }
-                    if (rc.draftsEnabled) TextButton(onNavigateBack) { Text("Не сохранять") }
+                Column(horizontalAlignment = Alignment.End) {
+                    if (draftsEnabled) TextButton({ closeDialog = false }) { Text("Продолжить") }
+                    TextButton({
+                        closeDialog = false
+                        onNavigateBack()
+                    }) { Text("Не сохранять", color = MaterialTheme.colorScheme.error) }
                 }
             },
         )

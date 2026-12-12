@@ -3,9 +3,9 @@ package com.xyecoc.mail.receiver
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.os.PowerManager
+import android.app.AlarmManager
 import android.util.Log
-import com.xyecoc.mail.XyecocApp
+import com.xyecoc.mail.MainActivity
 import com.xyecoc.mail.data.local.AppDatabase
 import com.xyecoc.mail.data.model.MailItem
 import com.xyecoc.mail.data.repository.MailRepository
@@ -13,9 +13,8 @@ import com.xyecoc.mail.util.MailAlarmScheduler
 import com.xyecoc.mail.util.NotificationHelper
 import com.xyecoc.mail.util.RemoteConfigManager
 import com.xyecoc.mail.util.SecurePrefs
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import com.xyecoc.mail.worker.MailSyncWorker
+import java.io.IOException
 
 class MailAlarmReceiver : BroadcastReceiver() {
     companion object {
@@ -38,11 +37,18 @@ class MailAlarmReceiver : BroadcastReceiver() {
                 return emptyList()
             }
 
-            val knownIds = db?.mailDao()?.getMailIdsByFolder("inbox")?.toHashSet() ?: emptySet()
             val maxKnownId = db?.mailDao()?.getMaxMailId("inbox") ?: 0L
+            val knownIds = if (maxKnownId > 0L) emptySet()
+                else db?.mailDao()?.getMailIdsByFolder("inbox")?.toHashSet() ?: emptySet()
 
             val mailRepo = mailRepoProvider()
             val response = mailRepo.fetchMails(folder = "inbox", page = 1)
+            if (prefs.getToken().isNullOrBlank() || !prefs.getNotificationsEnabled()) return emptyList()
+            val code = response.httpStatusCode
+            if (response.error != null && (code == null || code == 429 || code >= 500) &&
+                !response.error.contains("auth", ignoreCase = true)) {
+                throw IOException("Background mail request failed")
+            }
             if (response.error == null && response.mails != null) {
                 val newMails = NotificationHelper.filterNewUnreadMails(
                     mails = response.mails,
@@ -63,39 +69,15 @@ class MailAlarmReceiver : BroadcastReceiver() {
         val action = intent.action
         Log.d(TAG, "onReceive action=$action")
 
-        if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
-            MailAlarmScheduler.scheduleNextAlarm(context)
-            com.xyecoc.mail.service.MailForegroundService.stop(context)
-            return
-        }
-
-        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val wakeLock = powerManager?.newWakeLock(
-            PowerManager.PARTIAL_WAKE_LOCK,
-            "xyecoc:MailAlarmWakeLock"
-        )?.apply {
-            acquire(25_000L) // 25 sec
-        }
-
-        val pendingResult = goAsync()
-
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                performAlarmCheck(
-                    context = context,
-                    prefs = runCatching { XyecocApp.instance.securePrefs }.getOrNull(),
-                    db = runCatching { XyecocApp.instance.database }.getOrNull()
-                )
-            } catch (e: Exception) {
-                Log.e(TAG, "Error in background mail check", e)
-            } finally {
+        when (action) {
+            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED,
+            AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED ->
+                MainActivity.syncPeriodicWork(context)
+            ACTION_CHECK_MAIL -> {
+                // Rearm before doing any network work. WorkManager survives this receiver
+                // and holds the request until a connection becomes available.
                 MailAlarmScheduler.scheduleNextAlarm(context)
-                try {
-                    if (wakeLock != null && wakeLock.isHeld) {
-                        wakeLock.release()
-                    }
-                } catch (_: Exception) {}
-                pendingResult?.finish()
+                MailSyncWorker.enqueueCheck(context)
             }
         }
     }

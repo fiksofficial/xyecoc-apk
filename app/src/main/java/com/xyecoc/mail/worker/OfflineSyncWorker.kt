@@ -1,9 +1,11 @@
 package com.xyecoc.mail.worker
 
 import android.content.Context
+import android.util.Log
 import androidx.work.*
 import com.xyecoc.mail.XyecocApp
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 
 class OfflineSyncWorker(
     appContext: Context,
@@ -15,7 +17,10 @@ class OfflineSyncWorker(
             val dispatcher = XyecocApp.instance.offlineActionDispatcher
             dispatcher.dispatchPendingActions()
             Result.success()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
+            Log.w("OfflineSyncWorker", "Offline queue dispatch failed, scheduling retry", e)
             Result.retry()
         }
     }

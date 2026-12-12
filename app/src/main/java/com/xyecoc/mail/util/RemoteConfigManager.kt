@@ -179,7 +179,9 @@ object RemoteConfigManager {
     val foldersEnabled: Boolean      get() = config?.getBoolean("feature_folders_enabled") ?: (defaults["feature_folders_enabled"] == "true")
     val twoFaEnabled: Boolean        get() = config?.getBoolean("feature_2fa_enabled") ?: (defaults["feature_2fa_enabled"] == "true")
     val avatarsEnabled: Boolean      get() = config?.getBoolean("feature_avatars_enabled") ?: (defaults["feature_avatars_enabled"] == "true")
-    val pushPollEnabled: Boolean     get() = config?.getBoolean("feature_push_poll_enabled") ?: (defaults["feature_push_poll_enabled"] == "true")
+    // On first process start setDefaultsAsync may not have finished yet.
+    val pushPollEnabled: Boolean get() = config?.getString("feature_push_poll_enabled")
+        ?.toBooleanStrictOrNull() ?: true
 
     // Ограничения
     val maxAttachmentSizeMb: Long    get() = config?.getLong("max_attachment_size_mb") ?: defaults["max_attachment_size_mb"]?.toLongOrNull() ?: 25L
@@ -188,19 +190,24 @@ object RemoteConfigManager {
     val inboxPageSize: Long          get() = config?.getLong("inbox_page_size") ?: defaults["inbox_page_size"]?.toLongOrNull() ?: 20L
 
     // Уведомления
-    val pollIntervalMinutes: Long    get() = config?.getLong("notification_poll_interval_minutes") ?: defaults["notification_poll_interval_minutes"]?.toLongOrNull() ?: 1L
-    val notificationsDefaultOn: Boolean get() = config?.getBoolean("notification_enabled_by_default") ?: (defaults["notification_enabled_by_default"] == "true")
+    val pollIntervalMinutes: Long get() = config?.getLong("notification_poll_interval_minutes")
+        ?.takeIf { it in 1L..60L } ?: 1L
+    val notificationsDefaultOn: Boolean get() = config?.getString("notification_enabled_by_default")
+        ?.toBooleanStrictOrNull() ?: true
 
     // Внешний вид
     val forceTheme: String           get() = config?.getString("force_theme") ?: defaults["force_theme"] ?: ""
     val accentColor: String          get() = config?.getString("accent_color") ?: defaults["accent_color"] ?: ""
 
+    private val TRUTHY_STRINGS = setOf("true", "1", "yes", "on")
+    private val FALSY_STRINGS = setOf("false", "0", "no", "off")
+
     // Промо баннер
     val promoBannerEnabled: Boolean get() {
         val boolVal = config?.getBoolean("promo_banner_enabled") ?: (defaults["promo_banner_enabled"] == "true")
         val strVal = (config?.getString("promo_banner_enabled") ?: defaults["promo_banner_enabled"] ?: "").trim().lowercase()
-        val isExplicitTrue = boolVal || strVal in listOf("true", "1", "yes", "on")
-        val isExplicitFalse = strVal in listOf("false", "0", "no", "off")
+        val isExplicitTrue = boolVal || strVal in TRUTHY_STRINGS
+        val isExplicitFalse = strVal in FALSY_STRINGS
         if (isExplicitFalse) return false
         return isExplicitTrue || promoBannerMediaUrl.isNotBlank() || promoBannerText.isNotBlank()
     }
@@ -236,7 +243,7 @@ object RemoteConfigManager {
 
     val promoBannerSoundDefault: Boolean get() =
         (config?.getBoolean("promo_banner_sound_enabled") ?: (defaults["promo_banner_sound_enabled"] == "true")) ||
-        (config?.getString("promo_banner_sound_enabled") ?: defaults["promo_banner_sound_enabled"] ?: "").trim().lowercase() in listOf("true", "1", "yes", "on")
+        (config?.getString("promo_banner_sound_enabled") ?: defaults["promo_banner_sound_enabled"] ?: "").trim().lowercase() in TRUTHY_STRINGS
 
     // Минимальная версия
     val minAppVersionCode: Long      get() = config?.getLong("min_app_version_code") ?: defaults["min_app_version_code"]?.toLongOrNull() ?: 1L

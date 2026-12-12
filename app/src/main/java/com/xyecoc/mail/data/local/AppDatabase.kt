@@ -5,6 +5,8 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.xyecoc.mail.data.local.entity.PendingAction
 import com.xyecoc.mail.data.model.*
 
@@ -19,7 +21,7 @@ import com.xyecoc.mail.data.model.*
         UserAccount::class,
         PendingAction::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -35,6 +37,12 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun pendingActionDao(): PendingActionDao
 
     companion object {
+        internal val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE mails ADD COLUMN tagId INTEGER")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -44,7 +52,7 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "xyecoc_mail.db"
-                ).fallbackToDestructiveMigration().build()
+                ).addMigrations(MIGRATION_5_6).fallbackToDestructiveMigration().build()
                 INSTANCE = instance
                 instance
             }

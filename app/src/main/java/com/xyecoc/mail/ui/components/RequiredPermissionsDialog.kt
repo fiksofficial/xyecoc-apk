@@ -10,9 +10,9 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -23,15 +23,10 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -40,6 +35,22 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.xyecoc.mail.MainActivity
 
 object PermissionUtils {
+    private fun appSavingIntent() = Intent("com.transsion.batterylab.app_saving")
+        .setPackage("com.transsion.batterylab")
+
+    fun hasAppSavingSettings(context: Context): Boolean =
+        appSavingIntent().resolveActivity(context.packageManager) != null
+
+    fun openAppSavingSettings(context: Context) {
+        try {
+            context.startActivity(appSavingIntent())
+        } catch (_: android.content.ActivityNotFoundException) {
+            openAppSettings(context)
+        } catch (_: SecurityException) {
+            openAppSettings(context)
+        }
+    }
+
     fun hasRequiredPermissions(context: Context): Boolean =
         hasNotificationPermission(context) &&
             isBatteryOptimizationIgnored(context) &&
@@ -201,149 +212,44 @@ fun RequiredPermissionsDialog(
     LaunchedEffect(allGranted) { onPermissionsChanged(allGranted) }
 
     if (!allGranted && !isDismissed) {
-        Dialog(
+        AlertDialog(
+            modifier = modifier,
             onDismissRequest = { isDismissed = true },
-            properties =
-                DialogProperties(
-                    dismissOnBackPress = true,
-                    dismissOnClickOutside = false,
-                ),
-        ) {
-            Surface(
-                modifier = modifier.fillMaxWidth().padding(8.dp),
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 6.dp,
-            ) {
+            title = { Text("Разрешения для почты", style = MaterialTheme.typography.titleLarge) },
+            text = {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(24.dp),
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier =
-                                Modifier.size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.NotificationsActive,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(26.dp),
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(16.dp))
-                        Column {
-                            Text(
-                                text = "Требуются разрешения",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                text = "Для своевременных уведомлений",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    Text(
-                        text =
-                            "Чтобы письма приходили мгновенно, а почта не засыпала в фоне, приложению необходимы следующие разрешения:",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-
-                    Spacer(modifier = Modifier.height(20.dp))
-
-                    // 1. Уведомления
+                    Text("Чтобы войти и получать новые письма в фоне, включите доступ в настройках телефона.")
                     PermissionItemRow(
                         icon = Icons.Outlined.NotificationsActive,
                         title = "Уведомления",
-                        description = "Показ входящих писем и оповещений",
+                        description = "Сообщать о новых письмах",
                         isGranted = hasNotification,
-                        onGrantClick = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                PermissionUtils.openNotificationSettings(context)
-                            }
-                        },
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    // 2. Фоновая работа (Оптимизация батареи)
+                    ) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        else PermissionUtils.openNotificationSettings(context)
+                    }
                     PermissionItemRow(
                         icon = Icons.Outlined.Bolt,
                         title = "Фоновая работа",
-                        description = "Работа без ограничений энергосбережения",
+                        description = "Проверять почту при энергосбережении",
                         isGranted = hasBattery,
-                        onGrantClick = {
-                            PermissionUtils.requestIgnoreBatteryOptimization(context)
-                        },
-                    )
-
+                    ) { PermissionUtils.requestIgnoreBatteryOptimization(context) }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        // 3. Точные таймеры (Exact Alarms)
                         PermissionItemRow(
                             icon = Icons.Outlined.NotificationsActive,
                             title = "Точные таймеры",
-                            description = "Проверка почты каждую минуту без задержек системы",
+                            description = "Проверять почту по расписанию",
                             isGranted = hasExactAlarm,
-                            onGrantClick = {
-                                PermissionUtils.requestExactAlarmPermission(context)
-                            },
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(24.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TextButton(
-                            onClick = { isDismissed = true },
-                        ) {
-                            Text("Позже")
-                        }
-
-                        Spacer(modifier = Modifier.width(8.dp))
-
-                        Button(
-                            onClick = {
-                                if (!hasNotification) {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                        notificationLauncher.launch(
-                                            Manifest.permission.POST_NOTIFICATIONS,
-                                        )
-                                    } else {
-                                        PermissionUtils.openNotificationSettings(context)
-                                    }
-                                } else if (!hasBattery) {
-                                    PermissionUtils.requestIgnoreBatteryOptimization(context)
-                                } else if (
-                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasExactAlarm
-                                ) {
-                                    PermissionUtils.requestExactAlarmPermission(context)
-                                }
-                            },
-                        ) {
-                            Text("Разрешить")
-                        }
+                        ) { PermissionUtils.requestExactAlarmPermission(context) }
                     }
                 }
-            }
-        }
+            },
+            confirmButton = { TextButton({ isDismissed = true }) { Text("Позже") } },
+        )
     }
 }
 
@@ -356,69 +262,31 @@ private fun PermissionItemRow(
     onGrantClick: () -> Unit,
 ) {
     Surface(
+        onClick = onGrantClick,
+        enabled = !isGranted,
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (isGranted) Color(0xFF4CAF50) else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(24.dp),
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    if (isGranted) Icons.Default.CheckCircle else icon,
+                    null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(title, style = MaterialTheme.typography.titleSmall)
+            }
+            Text(description, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                if (isGranted) "Разрешено" else "Включить",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
             )
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 12.sp,
-                )
-            }
-
-            Spacer(modifier = Modifier.width(8.dp))
-
-            if (isGranted) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.CheckCircle,
-                        contentDescription = "Разрешено",
-                        tint = Color(0xFF4CAF50),
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "Выдано",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF4CAF50),
-                    )
-                }
-            } else {
-                FilledTonalButton(
-                    onClick = onGrantClick,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                ) {
-                    Text(
-                        text = "Включить",
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                }
-            }
         }
     }
 }

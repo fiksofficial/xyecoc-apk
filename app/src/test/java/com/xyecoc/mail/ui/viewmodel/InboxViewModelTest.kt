@@ -38,6 +38,37 @@ class InboxViewModelTest {
 
     private fun model() = InboxViewModel(repo, dispatcher).also { models += it }
 
+    @Test
+    fun searchesRecipientAndSenderAddressesEvenWhenNamesArePresent() = modelTest {
+        every { repo.getLocalMailPreviews("inbox") } returns flowOf(
+            listOf(
+                MailPreview(id = 1, fromName = "Анна", fromEmail = "anna@example.org"),
+                MailPreview(id = 2, to = "alex@example.org"),
+            ),
+        )
+        val vm = model()
+        val collection = backgroundScope.launch { vm.mails.collect() }
+        vm.onSearchQueryChanged("ANNA@")
+        runCurrent()
+        assertEquals(1L, vm.mails.value.single().id)
+        vm.onSearchQueryChanged("alex@")
+        runCurrent()
+        assertEquals(2L, vm.mails.value.single().id)
+        collection.cancel()
+    }
+
+    @Test
+    fun selectedMailActionsKeepOriginalFolderWhenUserImmediatelyNavigates() = modelTest {
+        val vm = model()
+        vm.setRead(listOf(5L, 6L, 5L), false)
+        vm.batchDelete(listOf(7L, 8L))
+        vm.selectFolder("spam")
+        runCurrent()
+        coVerify(exactly = 1) { repo.performMailAction(5L, "read", false, "inbox") }
+        coVerify(exactly = 1) { repo.performMailAction(6L, "read", false, "inbox") }
+        coVerify(exactly = 1) { repo.batchDeleteMails(listOf(7L, 8L), "inbox") }
+    }
+
     private fun modelTest(block: suspend TestScope.() -> Unit) =
         runTest(dispatcher) {
             try {
@@ -223,7 +254,7 @@ class InboxViewModelTest {
     }
 
     @Test
-    fun paginationLoadsNextPagesAndStopsOnShortPage() = modelTest {
+    fun paginationStopsOnFullLastPageWithoutTotal() = modelTest {
         val fullPage =
             (1..com.xyecoc.mail.util.RemoteConfigManager.inboxPageSize).map {
                 com.xyecoc.mail.data.model.MailItem(id = it.toLong())
@@ -233,10 +264,9 @@ class InboxViewModelTest {
         } returns ApiResponse(status = 1, mails = fullPage)
         coEvery {
             repo.fetchMails(folder = "inbox", searchText = null, page = 2, lastMailId = 0)
-        } returns ApiResponse(status = 1, mails = fullPage)
-        coEvery {
-            repo.fetchMails(folder = "inbox", searchText = null, page = 3, lastMailId = 0)
-        } returns ApiResponse(status = 1, mails = emptyList())
+        } returns ApiResponse(status = 1, mails = fullPage.map { it.copy(id = it.id + fullPage.size) })
+        coEvery { repo.nextPageIds("inbox", null, 2) } returns listOf(fullPage.size + 1L)
+        coEvery { repo.nextPageIds("inbox", null, 3) } returns emptyList()
         val vm = model()
         runCurrent()
         assertTrue(vm.hasMore.value)
@@ -250,7 +280,8 @@ class InboxViewModelTest {
         coVerify(exactly = 1) {
             repo.fetchMails(folder = "inbox", searchText = null, page = 2, lastMailId = 0)
         }
-        coVerify(exactly = 1) {
+        coVerify(exactly = 1) { repo.nextPageIds("inbox", null, 3) }
+        coVerify(exactly = 0) {
             repo.fetchMails(folder = "inbox", searchText = null, page = 3, lastMailId = 0)
         }
         coVerify(exactly = 0) {
@@ -266,7 +297,7 @@ class InboxViewModelTest {
             }
         coEvery {
             repo.fetchMails(folder = "inbox", searchText = null, page = 1, lastMailId = 0)
-        } returns ApiResponse(status = 1, mails = page)
+        } returns ApiResponse(status = 1, mails = page, total = com.google.gson.JsonPrimitive(page.size * 2))
         val result = CompletableDeferred<ApiResponse<Any>>()
         coEvery {
             repo.fetchMails(folder = "inbox", searchText = null, page = 2, lastMailId = 0)

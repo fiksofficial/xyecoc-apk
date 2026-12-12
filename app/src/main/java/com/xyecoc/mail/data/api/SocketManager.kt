@@ -1,8 +1,6 @@
 package com.xyecoc.mail.data.api
 
 import android.util.Log
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import com.xyecoc.mail.data.model.ApiResponse
 import com.xyecoc.mail.data.model.RequestPayload
 import com.xyecoc.mail.util.INetworkMonitor
@@ -42,12 +40,13 @@ class SocketManager(
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
     private val scope = CoroutineScope(dispatcher + SupervisorJob())
-    private var socket: Socket? = null
-    private val gson = Gson()
+    private val socketLock = Any()
+    @Volatile private var socket: Socket? = null
+    private val gson = ApiService.sharedGson
 
-    private var currentToken: String? = null
-    private var reconnectAttempts = 0
-    private var reconnectJob: Job? = null
+    @Volatile private var currentToken: String? = null
+    @Volatile private var reconnectAttempts = 0
+    @Volatile private var reconnectJob: Job? = null
     private var networkMonitorJob: Job? = null
     private var networkMonitor: INetworkMonitor? = null
 
@@ -157,82 +156,85 @@ class SocketManager(
     }
 
     private fun pauseReconnection() {
-        reconnectJob?.cancel()
-        try {
-            socket?.disconnect()
-            socket?.off()
-        } catch (_: Exception) {}
-        socket = null
-        _connectionState.value = SocketConnectionState.DISCONNECTED
+        synchronized(socketLock) {
+            reconnectJob?.cancel()
+            reconnectJob = null
+            try {
+                socket?.disconnect()
+                socket?.off()
+            } catch (_: Exception) {}
+            socket = null
+            _connectionState.value = SocketConnectionState.DISCONNECTED
+        }
     }
 
-    @Synchronized
     private fun connectInternal(token: String) {
-        if (currentToken != token) return
-        try {
-            socket?.disconnect()
-            socket?.off()
-            socket = null
+        synchronized(socketLock) {
+            if (currentToken != token) return
+            try {
+                socket?.disconnect()
+                socket?.off()
+                socket = null
 
-            _connectionState.value = SocketConnectionState.CONNECTING
+                _connectionState.value = SocketConnectionState.CONNECTING
 
-            val opts = IO.Options().apply {
-                query = "token=${java.net.URLEncoder.encode(token, Charsets.UTF_8.name())}"
-                auth = mapOf("token" to token)
-                transports = arrayOf("websocket", "polling")
-                reconnection = false // Handled by SocketManager with exponential backoff & jitter
-                timeout = 20000L
-            }
-
-            val newSocket = IO.socket(socketUrl, opts)
-            socket = newSocket
-            newSocket.apply {
-                on(Socket.EVENT_CONNECT) {
-                    if (socket !== newSocket || currentToken != token) return@on
-                    Log.d("SocketManager", "Connected to WebSocket successfully")
-                    _connectionState.value = SocketConnectionState.CONNECTED
-                    reconnectAttempts = 0
+                val opts = IO.Options().apply {
+                    query = "token=${java.net.URLEncoder.encode(token, Charsets.UTF_8.name())}"
+                    auth = mapOf("token" to token)
+                    transports = arrayOf("websocket", "polling")
+                    reconnection = false // Handled by SocketManager with exponential backoff & jitter
+                    timeout = 20000L
                 }
-                on(Socket.EVENT_DISCONNECT) { args ->
-                    if (socket !== newSocket) return@on
-                    val reason = args.getOrNull(0)?.toString() ?: "unknown"
-                    Log.d("SocketManager", "Disconnected from WebSocket (reason: $reason)")
-                    _connectionState.value = SocketConnectionState.DISCONNECTED
-                    if (reason != "io client disconnect") {
+
+                val newSocket = IO.socket(socketUrl, opts)
+                socket = newSocket
+                newSocket.apply {
+                    on(Socket.EVENT_CONNECT) {
+                        if (socket !== newSocket || currentToken != token) return@on
+                        Log.d("SocketManager", "Connected to WebSocket successfully")
+                        _connectionState.value = SocketConnectionState.CONNECTED
+                        reconnectAttempts = 0
+                    }
+                    on(Socket.EVENT_DISCONNECT) { args ->
+                        if (socket !== newSocket) return@on
+                        val reason = args.getOrNull(0)?.toString() ?: "unknown"
+                        Log.d("SocketManager", "Disconnected from WebSocket (reason: $reason)")
+                        _connectionState.value = SocketConnectionState.DISCONNECTED
+                        if (reason != "io client disconnect") {
+                            reconnect(immediate = false)
+                        }
+                    }
+                    on(Socket.EVENT_CONNECT_ERROR) { args ->
+                        if (socket !== newSocket || currentToken != token) return@on
+                        val error = args.getOrNull(0)?.toString() ?: "unknown"
+                        Log.w("SocketManager", "Socket connection error: $error")
+                        _connectionState.value = SocketConnectionState.DISCONNECTED
                         reconnect(immediate = false)
                     }
-                }
-                on(Socket.EVENT_CONNECT_ERROR) { args ->
-                    if (socket !== newSocket || currentToken != token) return@on
-                    val error = args.getOrNull(0)?.toString() ?: "unknown"
-                    Log.w("SocketManager", "Socket connection error: $error")
-                    _connectionState.value = SocketConnectionState.DISCONNECTED
-                    reconnect(immediate = false)
-                }
 
-                val handleIncoming: (Array<Any>) -> Unit = { args ->
-                    handleIncomingPayload(args.getOrNull(0))
-                }
-                on("response") { handleIncoming(it) }
-                on("mail") { handleIncoming(it) }
-                on("new_mail") { handleIncoming(it) }
-                on("mails") { handleIncoming(it) }
-                on("notification") { handleIncoming(it) }
+                    val handleIncoming: (Array<Any>) -> Unit = { args ->
+                        handleIncomingPayload(args.getOrNull(0))
+                    }
+                    on("response") { handleIncoming(it) }
+                    on("mail") { handleIncoming(it) }
+                    on("new_mail") { handleIncoming(it) }
+                    on("mails") { handleIncoming(it) }
+                    on("notification") { handleIncoming(it) }
 
-                connect()
+                    connect()
+                }
+            } catch (e: Exception) {
+                Log.e("SocketManager", "Socket initialization error", e)
+                _connectionState.value = SocketConnectionState.DISCONNECTED
+                reconnect(immediate = false)
             }
-        } catch (e: Exception) {
-            Log.e("SocketManager", "Socket initialization error", e)
-            _connectionState.value = SocketConnectionState.DISCONNECTED
-            reconnect(immediate = false)
         }
     }
 
     internal fun parseAndCleanSocketUpdate(jsonStr: String): ApiResponse<Any>? {
         if (jsonStr.isBlank()) return null
         return try {
-            val type = object : TypeToken<ApiResponse<Any>>() {}.type
-            val rawResponse: ApiResponse<Any> = gson.fromJson(jsonStr, type) ?: return null
+            val rawResponse: ApiResponse<Any> = gson.fromJson(jsonStr, ApiService.ANY_RESPONSE_TYPE.type) ?: return null
             val cleanedMails = rawResponse.mails?.map { mail ->
                 val defaultFolder = (mail.folder as String?)?.ifBlank { "inbox" } ?: "inbox"
                 com.xyecoc.mail.util.CloudflareUtils.cleanMailItem(mail, defaultFolder = defaultFolder)
@@ -249,7 +251,7 @@ class SocketManager(
                 rawResponse
             }
         } catch (e: Exception) {
-            Log.e("SocketManager", "Failed to parse socket response: $jsonStr", e)
+            Log.e("SocketManager", "Failed to parse socket response: ${ApiLogSanitizer.sanitize(jsonStr.take(200))}", e)
             null
         }
     }
@@ -271,16 +273,19 @@ class SocketManager(
     }
 
     fun disconnect() {
-        reconnectJob?.cancel()
-        reconnectAttempts = 0
-        try {
-            socket?.disconnect()
-            socket?.off()
-        } catch (e: Exception) {
-            Log.w("SocketManager", "Error during disconnect", e)
+        synchronized(socketLock) {
+            reconnectJob?.cancel()
+            reconnectJob = null
+            reconnectAttempts = 0
+            try {
+                socket?.disconnect()
+                socket?.off()
+            } catch (e: Exception) {
+                Log.w("SocketManager", "Error during disconnect", e)
+            }
+            socket = null
+            _connectionState.value = SocketConnectionState.DISCONNECTED
         }
-        socket = null
-        _connectionState.value = SocketConnectionState.DISCONNECTED
     }
 
     companion object {

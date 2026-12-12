@@ -4,9 +4,35 @@ import androidx.compose.runtime.Immutable
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
-import com.google.gson.Gson
 import com.google.gson.JsonElement
 import com.google.gson.annotations.SerializedName
+import com.xyecoc.mail.data.api.ApiService
+import com.xyecoc.mail.util.CloudflareUtils
+
+private fun resolveDisplayName(fromName: String?, fromEmail: String?, sender: String?): String {
+    val cleanFromName = fromName?.let(CloudflareUtils::cleanText).orEmpty()
+    if (cleanFromName.isNotBlank() && !cleanFromName.contains('*')) return cleanFromName
+
+    val cleanFromEmail = fromEmail?.let(CloudflareUtils::cleanText).orEmpty()
+    if (cleanFromEmail.isNotBlank() && !cleanFromEmail.contains('*')) return cleanFromEmail
+
+    val cleanSender = sender?.let(CloudflareUtils::cleanText).orEmpty()
+    if (cleanSender.isNotBlank() && !cleanSender.contains('*')) return cleanSender
+
+    return when {
+        cleanFromName.isNotBlank() -> cleanFromName
+        cleanSender.isNotBlank() -> cleanSender
+        cleanFromEmail.isNotBlank() -> cleanFromEmail
+        else -> "Неизвестный"
+    }
+}
+
+private fun resolveDisplaySubject(subject: String?, snippet: String?): String {
+    val raw = subject?.takeIf { it.isNotBlank() }
+        ?: snippet?.takeIf { it.isNotBlank() }
+        ?: "Без темы"
+    return CloudflareUtils.cleanText(raw)
+}
 
 @Immutable
 @Entity(
@@ -20,40 +46,24 @@ import com.google.gson.annotations.SerializedName
 data class MailItem(
     @PrimaryKey val id: Long = 0L,
     val subject: String = "",
-    val snippet: String = "",
-    val sender: String = "",
+    @SerializedName("snippet", alternate = ["short_message"]) val snippet: String = "",
+    @SerializedName("sender", alternate = ["from"]) val sender: String = "",
     @SerializedName("from_name") val fromName: String = "",
     @SerializedName("from_email") val fromEmail: String = "",
     val to: String = "",
     val message: String? = null,
     @SerializedName("created_at") val createdAt: String = "",
-    val read: Boolean = false,
+    @SerializedName("read", alternate = ["is_read"]) val read: Boolean = false,
     val important: Boolean = false,
     @SerializedName("tag_name") val tagName: String? = null,
     @SerializedName("tag_color") val tagColor: String? = null,
     val folder: String = "inbox",
-    val hasAttachments: Boolean = false
+    @SerializedName("hasAttachments", alternate = ["has_attachments"]) val hasAttachments: Boolean = false,
+    @SerializedName("tag_id", alternate = ["tagId"]) val tagId: Long? = null
 ) {
-    fun getDisplayName(): String {
-        val cleanFromName = com.xyecoc.mail.util.CloudflareUtils.cleanText(fromName)
-        val cleanFromEmail = com.xyecoc.mail.util.CloudflareUtils.cleanText(fromEmail)
-        val cleanSender = com.xyecoc.mail.util.CloudflareUtils.cleanText(sender)
+    fun getDisplayName(): String = resolveDisplayName(fromName, fromEmail, sender)
 
-        return when {
-            cleanFromName.isNotBlank() && !cleanFromName.contains('*') -> cleanFromName
-            cleanFromEmail.isNotBlank() && !cleanFromEmail.contains('*') -> cleanFromEmail
-            cleanSender.isNotBlank() && !cleanSender.contains('*') -> cleanSender
-            cleanFromName.isNotBlank() -> cleanFromName
-            cleanSender.isNotBlank() -> cleanSender
-            cleanFromEmail.isNotBlank() -> cleanFromEmail
-            else -> "Неизвестный"
-        }
-    }
-
-    fun getDisplaySubject(): String {
-        val raw = subject.ifBlank { snippet.ifBlank { "Без темы" } }
-        return com.xyecoc.mail.util.CloudflareUtils.cleanText(raw)
-    }
+    fun getDisplaySubject(): String = resolveDisplaySubject(subject, snippet)
 }
 
 /**
@@ -77,26 +87,9 @@ data class MailPreview(
     val folder: String = "inbox",
     val hasAttachments: Boolean = false
 ) {
-    fun getDisplayName(): String {
-        val cleanFromName = com.xyecoc.mail.util.CloudflareUtils.cleanText(fromName)
-        val cleanFromEmail = com.xyecoc.mail.util.CloudflareUtils.cleanText(fromEmail)
-        val cleanSender = com.xyecoc.mail.util.CloudflareUtils.cleanText(sender)
+    fun getDisplayName(): String = resolveDisplayName(fromName, fromEmail, sender)
 
-        return when {
-            cleanFromName.isNotBlank() && !cleanFromName.contains('*') -> cleanFromName
-            cleanFromEmail.isNotBlank() && !cleanFromEmail.contains('*') -> cleanFromEmail
-            cleanSender.isNotBlank() && !cleanSender.contains('*') -> cleanSender
-            cleanFromName.isNotBlank() -> cleanFromName
-            cleanSender.isNotBlank() -> cleanSender
-            cleanFromEmail.isNotBlank() -> cleanFromEmail
-            else -> "Неизвестный"
-        }
-    }
-
-    fun getDisplaySubject(): String {
-        val raw = subject.ifBlank { snippet.ifBlank { "Без темы" } }
-        return com.xyecoc.mail.util.CloudflareUtils.cleanText(raw)
-    }
+    fun getDisplaySubject(): String = resolveDisplaySubject(subject, snippet)
 }
 
 data class Attachment(
@@ -111,39 +104,20 @@ data class Attachment(
 data class MailDetails(
     val id: Long = 0,
     val subject: String? = null,
-    val snippet: String? = null,
-    val sender: String? = null,
+    @SerializedName("snippet", alternate = ["short_message"]) val snippet: String? = null,
+    @SerializedName("sender", alternate = ["from"]) val sender: String? = null,
     @SerializedName("from_name") val fromName: String? = null,
     @SerializedName("from_email") val fromEmail: String? = null,
     val to: String? = null,
     val message: String? = null,
     @SerializedName("created_at") val createdAt: String? = null,
-    val read: Boolean = false,
+    @SerializedName("read", alternate = ["is_read"]) val read: Boolean = false,
     val important: Boolean = false,
     val attachments: List<Attachment?> = emptyList()
 ) {
-    fun getDisplayName(): String {
-        val cleanFromName = fromName?.let { com.xyecoc.mail.util.CloudflareUtils.cleanText(it) }
-        val cleanFromEmail = fromEmail?.let { com.xyecoc.mail.util.CloudflareUtils.cleanText(it) }
-        val cleanSender = sender?.let { com.xyecoc.mail.util.CloudflareUtils.cleanText(it) }
+    fun getDisplayName(): String = resolveDisplayName(fromName, fromEmail, sender)
 
-        return when {
-            !cleanFromName.isNullOrBlank() && !cleanFromName.contains('*') -> cleanFromName
-            !cleanFromEmail.isNullOrBlank() && !cleanFromEmail.contains('*') -> cleanFromEmail
-            !cleanSender.isNullOrBlank() && !cleanSender.contains('*') -> cleanSender
-            !cleanFromName.isNullOrBlank() -> cleanFromName
-            !cleanSender.isNullOrBlank() -> cleanSender
-            !cleanFromEmail.isNullOrBlank() -> cleanFromEmail
-            else -> "Неизвестный"
-        }
-    }
-
-    fun getDisplaySubject(): String {
-        val raw = subject?.takeIf { it.isNotBlank() }
-            ?: snippet?.takeIf { it.isNotBlank() }
-            ?: "Без темы"
-        return com.xyecoc.mail.util.CloudflareUtils.cleanText(raw)
-    }
+    fun getDisplaySubject(): String = resolveDisplaySubject(subject, snippet)
 
     @Suppress("USELESS_ELVIS", "UNCHECKED_CAST")
     fun getValidAttachments(): List<Attachment> {
@@ -313,11 +287,11 @@ data class ApiResponse<T>(
     }
 
     fun getMailDetails(): MailDetails? {
-        if (mail != null) return com.xyecoc.mail.util.CloudflareUtils.cleanMailDetails(mail)
+        if (mail != null) return CloudflareUtils.cleanMailDetails(mail)
         if (data == null) return null
         return try {
-            val parsed = Gson().fromJson(data, MailDetails::class.java)
-            parsed?.let { com.xyecoc.mail.util.CloudflareUtils.cleanMailDetails(it) }
+            val parsed = ApiService.sharedGson.fromJson(data, MailDetails::class.java)
+            parsed?.let(CloudflareUtils::cleanMailDetails)
         } catch (e: Exception) {
             null
         }

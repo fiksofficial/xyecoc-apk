@@ -13,6 +13,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
+    <queries>
+        <package android:name="com.transsion.batterylab" />
+    </queries>
+
     <application
         android:name=".XyecocApp"
         android:allowBackup="true"
@@ -67,11 +71,12 @@
         <receiver android:name=".receiver.NotificationActionReceiver" android:exported="false" />
         <receiver
             android:name=".receiver.MailAlarmReceiver"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="com.xyecoc.mail.ACTION_CHECK_MAIL" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
         <service
@@ -79,6 +84,12 @@
             android:exported="false" />
 
         <!-- Firebase Cloud Messaging -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="xyecoc_mail_channel" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@android:drawable/ic_dialog_email" />
         <service
             android:name=".service.XyecocFirebaseMessagingService"
             android:exported="false">

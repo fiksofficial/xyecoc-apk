@@ -26,8 +26,8 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.TimeUnit
 
 class ApiService(
-    val baseUrl: String = "https://api.xyecoc.com",
-    val cdnUrl: String = "https://cdn.xyecoc.com",
+    val baseUrl: String = DEFAULT_BASE_URL,
+    val cdnUrl: String = DEFAULT_CDN_URL,
     val client: OkHttpClient = sharedClient,
     private val tokenProvider: () -> String? = {
         runCatching { com.xyecoc.mail.XyecocApp.instance.securePrefs.getToken() }.getOrNull()
@@ -39,11 +39,11 @@ class ApiService(
         }
     }
 ) {
-    private val gson: Gson = Gson()
+    private val gson: Gson = sharedGson
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private fun getEffectiveUrl(): String {
-        if (baseUrl != "https://api.xyecoc.com") {
+        if (baseUrl != DEFAULT_BASE_URL) {
             return normalizeRequestUrl(baseUrl)
         }
         val rcUrl = try { RemoteConfigManager.apiBaseUrl } catch (_: Throwable) { "" }
@@ -210,7 +210,7 @@ class ApiService(
                 val refreshedToken = client.newCall(request).execute().use { response ->
                     val body = response.body?.string().orEmpty()
                     if (!response.isSuccessful || body.isBlank()) return@use null
-                    val resp = gson.fromJson<ApiResponse<Any>>(body, object : TypeToken<ApiResponse<Any>>() {}.type)
+                    val resp = gson.fromJson<ApiResponse<Any>>(body, ANY_RESPONSE_TYPE.type)
                     val newToken = resp.extractToken()
                     if (resp.isSuccess()) newToken?.takeIf { it.isNotBlank() } else null
                 }
@@ -268,7 +268,8 @@ class ApiService(
                 response.code to response.body?.string().orEmpty()
             }
 
-            val isCdnAuthError = code == 401 || (code in 200..299 && isSecurityPrivateResponse(body))
+            val isPrivateBody = code in 200..299 && isSecurityPrivateResponse(body)
+            val isCdnAuthError = code == 401 || isPrivateBody
 
             if (isCdnAuthError && canRetryAuth && currentToken.isNotBlank()) {
                 Log.w("XyecocApi", "CDN auth error (HTTP $code). Refreshing token for mailId=$mailId...")
@@ -279,7 +280,7 @@ class ApiService(
                 }
             }
 
-            if (code in 200..299 && body.isNotBlank() && body.trim() != "404" && !isSecurityPrivateResponse(body)) {
+            if (code in 200..299 && body.isNotBlank() && body.trim() != "404" && !isPrivateBody) {
                 return@withContext com.xyecoc.mail.util.CloudflareUtils.cleanHtml(body)
             }
 
@@ -310,7 +311,7 @@ class ApiService(
         val trimmed = body.trim()
         if (trimmed.startsWith("{") && trimmed.contains("\"security\"") && trimmed.contains("\"private\"")) {
             return try {
-                val parsed = gson.fromJson<ApiResponse<Any>>(trimmed, object : TypeToken<ApiResponse<Any>>() {}.type)
+                val parsed = gson.fromJson<ApiResponse<Any>>(trimmed, ANY_RESPONSE_TYPE.type)
                 parsed != null && parsed.security == "private" && !parsed.hasValidPayload
             } catch (_: Exception) {
                 false
@@ -320,12 +321,29 @@ class ApiService(
     }
 
     companion object {
+        const val DEFAULT_BASE_URL = "https://api.xyecoc.com"
+        const val DEFAULT_CDN_URL = "https://cdn.xyecoc.com"
+        val sharedGson: Gson = Gson()
+        val ANY_RESPONSE_TYPE: TypeToken<ApiResponse<Any>> = object : TypeToken<ApiResponse<Any>>() {}
+        val shared: ApiService by lazy { ApiService() }
+
         private val nullSerializingGson = GsonBuilder().serializeNulls().create()
 
         internal fun serializeRequest(payload: RequestPayload): String {
-            val json = Gson().toJsonTree(payload).asJsonObject
+            val json = sharedGson.toJsonTree(payload).asJsonObject
             if (payload.data == null) {
                 json.add("data", JsonNull.INSTANCE)
+            }
+            if (payload.service == "mail" && payload.action == "mail-action" && payload.data is Map<*, *>) {
+                val data = json.getAsJsonObject("data")
+                val value = payload.data["value"]
+                // Keep numeric IDs in the offline queue. The API accepts strings for
+                // destinations and requires a literal null for blocking a sender.
+                when {
+                    payload.data.containsKey("value") && value == null -> data.add("value", JsonNull.INSTANCE)
+                    payload.data["action"] == "move-to-folder" || payload.data["action"] == "move-to-tag" ->
+                        data.addProperty("value", value?.toString())
+                }
             }
             if (payload.service == "mail" && payload.action == "message-new" && payload.draft != true && payload.draftId == null) {
                 json.add("draft_id", JsonNull.INSTANCE)
@@ -336,8 +354,12 @@ class ApiService(
         internal fun parseRetryAfterSeconds(value: String?): Long? {
             if (value.isNullOrBlank()) return null
             value.trim().toLongOrNull()?.let { return it.coerceAtLeast(0L) }
-            return runCatching { ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().epochSecond }
-                .getOrNull()
+            return runCatching {
+                val targetEpoch = ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME)
+                    .toInstant()
+                    .epochSecond
+                (targetEpoch - java.time.Instant.now().epochSecond).coerceAtLeast(0L)
+            }.getOrNull()
         }
 
         internal fun retryDelayMs(attempt: Int, retryAfterSeconds: Long?): Long =

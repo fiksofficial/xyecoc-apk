@@ -48,4 +48,38 @@ class MailIntentHandlerAttachmentTest {
         assertArrayEquals(bytes, java.util.Base64.getDecoder().decode(attachment.content))
         assertEquals("2.0 KB", AttachmentUtils.formatSize(attachment))
     }
+
+    @Test
+    fun oversizedStreamStopsReadingImmediatelyAndReturnsNull() {
+        every { RemoteConfigManager.maxAttachmentSizeMb } returns 1L
+        val limitBytes = 1024 * 1024
+        var totalBytesRead = 0L
+        val endlessStream =
+            object : java.io.InputStream() {
+                override fun read(): Int {
+                    totalBytesRead++
+                    return 0x41
+                }
+
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    totalBytesRead += len
+                    return len
+                }
+            }
+        val context = mockk<Context>()
+        val resolver = mockk<ContentResolver>()
+        val uri = mockk<Uri>()
+        every { context.contentResolver } returns resolver
+        every { resolver.query(uri, null, null, null, null) } returns null
+        every { uri.lastPathSegment } returns "huge.bin"
+        every { resolver.openInputStream(uri) } returns endlessStream
+
+        val attachment = MailIntentHandler.loadAttachmentFromUri(context, uri)
+
+        assertNull(attachment)
+        assertTrue(
+            "Stream read must halt right after exceeding 1MB limit, read=$totalBytesRead",
+            totalBytesRead <= limitBytes + 16_384L,
+        )
+    }
 }

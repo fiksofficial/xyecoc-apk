@@ -25,30 +25,45 @@ class SecurePrefs(context: Context) {
         context.getSharedPreferences("xyecoc_fallback_prefs", Context.MODE_PRIVATE)
     }
 
-    private val _tokenFlow = MutableStateFlow(getToken())
+    // In-memory caches avoid repeating AES-256 decryption on hot read paths (UI, Compose, polling).
+    private val _tokenFlow = MutableStateFlow(prefs.getString("auth_token", null))
     val tokenFlow: StateFlow<String?> = _tokenFlow.asStateFlow()
 
-    private val _themeModeFlow = MutableStateFlow(getThemeMode())
+    private val _themeModeFlow = MutableStateFlow(prefs.getString("theme_mode", "system") ?: "system")
     val themeModeFlow: StateFlow<String> = _themeModeFlow.asStateFlow()
 
-    private val _avatarProviderFlow = MutableStateFlow(getAvatarProvider())
+    private val _avatarProviderFlow = MutableStateFlow(prefs.getString("avatar_provider", "gravatar") ?: "gravatar")
     val avatarProviderFlow: StateFlow<String> = _avatarProviderFlow.asStateFlow()
+
+    @Volatile
+    private var cachedEmail: String? = prefs.getString("user_email", null)
+
+    @Volatile
+    private var cachedNotificationsEnabled: Boolean? =
+        if (prefs.contains("notifications_enabled")) prefs.getBoolean("notifications_enabled", true) else null
+
+    @Volatile
+    private var cachedPollInterval: Long? =
+        if (!prefs.getBoolean("poll_interval_customized", false)) null
+        else prefs.getLong("poll_interval_minutes", 1L)
+
+    @Volatile
+    private var cachedFcmToken: String? = prefs.getString("fcm_token", null)
 
     fun saveToken(token: String?) {
         prefs.edit().putString("auth_token", token).apply()
         _tokenFlow.value = token
     }
 
-    fun getToken(): String? {
-        return prefs.getString("auth_token", null)
-    }
+    fun getToken(): String? = _tokenFlow.value
 
     fun saveEmail(email: String?) {
+        cachedEmail = email
         prefs.edit().putString("user_email", email).apply()
     }
 
     fun getEmail(): String? {
-        val email = prefs.getString("user_email", null)
+        val email = cachedEmail
         if (email.isNullOrBlank() || email.contains('*') || !email.contains('@')) {
             val token = getToken()
             val jwtEmail = CloudflareUtils.extractEmailFromJwt(token)
@@ -75,55 +90,48 @@ class SecurePrefs(context: Context) {
         _avatarProviderFlow.value = provider
     }
 
-    fun getAvatarProvider(): String {
-        return prefs.getString("avatar_provider", "gravatar") ?: "gravatar"
-    }
+    fun getAvatarProvider(): String = _avatarProviderFlow.value
 
-    fun getThemeMode(): String {
-        return prefs.getString("theme_mode", "system") ?: "system"
-    }
+    fun getThemeMode(): String = _themeModeFlow.value
 
     fun saveNotificationsEnabled(enabled: Boolean) {
+        cachedNotificationsEnabled = enabled
         prefs.edit().putBoolean("notifications_enabled", enabled).apply()
     }
 
-    fun getNotificationsEnabled(): Boolean {
-        return prefs.getBoolean("notifications_enabled", true)
-    }
+    fun getNotificationsEnabled(): Boolean = cachedNotificationsEnabled ?: RemoteConfigManager.notificationsDefaultOn
 
     fun savePollInterval(minutes: Long) {
+        cachedPollInterval = minutes
         prefs.edit()
             .putLong("poll_interval_minutes", minutes)
             .putBoolean("poll_interval_customized", true)
             .apply()
     }
 
-    fun getPollInterval(): Long {
-        return if (!prefs.getBoolean("poll_interval_customized", false)) {
-            1L
-        } else {
-            prefs.getLong("poll_interval_minutes", 1L)
-        }
-    }
+    fun getPollInterval(): Long = cachedPollInterval ?: RemoteConfigManager.pollIntervalMinutes
 
     fun saveForegroundServiceEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("foreground_service_enabled", false).apply()
     }
 
-    fun getForegroundServiceEnabled(): Boolean {
-        return false
-    }
+    fun getForegroundServiceEnabled(): Boolean = false
 
     fun saveFcmToken(token: String?) {
+        cachedFcmToken = token
         prefs.edit().putString("fcm_token", token).apply()
     }
 
-    fun getFcmToken(): String? {
-        return prefs.getString("fcm_token", null)
-    }
+    fun getFcmToken(): String? = cachedFcmToken
 
     fun clear() {
         prefs.edit().clear().apply()
+        cachedEmail = null
+        cachedFcmToken = null
+        cachedNotificationsEnabled = null
+        cachedPollInterval = null
         _tokenFlow.value = null
+        _themeModeFlow.value = "system"
+        _avatarProviderFlow.value = "gravatar"
     }
 }

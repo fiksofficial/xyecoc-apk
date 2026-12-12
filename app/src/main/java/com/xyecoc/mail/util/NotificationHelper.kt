@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import com.xyecoc.mail.MainActivity
 import com.xyecoc.mail.data.model.MailItem
 import com.xyecoc.mail.receiver.NotificationActionReceiver
@@ -94,9 +95,13 @@ object NotificationHelper {
 
     fun buildNotificationContent(mail: MailItem): NotificationContent {
         val cleaned = CloudflareUtils.cleanMailItem(mail, defaultFolder = safeFolder(mail))
-        val title = CloudflareUtils.cleanText(cleaned.getDisplayName()).ifBlank { "Неизвестный" }
-        val subject = CloudflareUtils.cleanText(cleaned.getDisplaySubject()).ifBlank { "Без темы" }
-        val cleanSnippet = CloudflareUtils.cleanText(cleaned.snippet).takeIf { it.isNotBlank() }
+        return buildNotificationContentFromCleaned(cleaned)
+    }
+
+    private fun buildNotificationContentFromCleaned(cleaned: MailItem): NotificationContent {
+        val title = cleaned.getDisplayName().ifBlank { "Неизвестный" }
+        val subject = cleaned.getDisplaySubject().ifBlank { "Без темы" }
+        val cleanSnippet = cleaned.snippet.takeIf { it.isNotBlank() }
         val subText = cleanSnippet ?: "Новое сообщение"
         val bigText = cleanSnippet ?: subject
         return NotificationContent(
@@ -108,15 +113,10 @@ object NotificationHelper {
         )
     }
 
-    fun showNewMailNotification(context: Context, mail: MailItem) {
-        if (mail.read) return
-        if (!markNotified(mail.id)) return
-
-        val cleanedMail = CloudflareUtils.cleanMailItem(mail, defaultFolder = safeFolder(mail))
-        val content = buildNotificationContent(cleanedMail)
-        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-
+    fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val notificationManager = context.getSystemService(NotificationManager::class.java) ?: return
+            if (notificationManager.getNotificationChannel(CHANNEL_ID) != null) return
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "Новые письма",
@@ -128,6 +128,27 @@ object NotificationHelper {
             }
             notificationManager.createNotificationChannel(channel)
         }
+    }
+
+    fun canNotify(context: Context): Boolean {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ensureChannel(context)
+            return context.getSystemService(NotificationManager::class.java)
+                ?.getNotificationChannel(CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE
+        }
+        return true
+    }
+
+    fun showNewMailNotification(context: Context, mail: MailItem) {
+        if (mail.read || !markNotified(mail.id)) return
+        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (!canNotify(context)) {
+            synchronized(notifiedLock) { notifiedMailIds.remove(mail.id) }
+            return
+        }
+        val cleanedMail = CloudflareUtils.cleanMailItem(mail, defaultFolder = safeFolder(mail))
+        val content = buildNotificationContentFromCleaned(cleanedMail)
 
         val safeNotifyId = content.notificationId
 
@@ -182,6 +203,10 @@ object NotificationHelper {
             .addAction(android.R.drawable.ic_menu_delete, "Удалить", deletePendingIntent)
             .build()
 
-        notificationManager.notify(safeNotifyId, notification)
+        try {
+            notificationManager.notify(safeNotifyId, notification)
+        } catch (_: SecurityException) {
+            synchronized(notifiedLock) { notifiedMailIds.remove(mail.id) }
+        }
     }
 }

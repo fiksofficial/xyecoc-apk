@@ -1,18 +1,33 @@
 package com.xyecoc.mail
 
 import android.app.Application
+import android.os.Build
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
+import coil.disk.DiskCache
 import com.google.firebase.FirebaseApp
 import com.google.firebase.crashlytics.FirebaseCrashlytics
-import com.xyecoc.mail.util.RemoteConfigManager
+import com.xyecoc.mail.data.api.ApiService
+import com.xyecoc.mail.data.api.OfflineActionDispatcher
+import com.xyecoc.mail.data.api.SocketManager
 import com.xyecoc.mail.data.local.AppDatabase
+import com.xyecoc.mail.util.FirebaseUserHelper
 import com.xyecoc.mail.util.NetworkMonitor
+import com.xyecoc.mail.util.NotificationHelper
+import com.xyecoc.mail.util.RemoteConfigManager
 import com.xyecoc.mail.util.SecurePrefs
-import coil.ImageLoaderFactory
-import coil.ImageLoader
-import coil.disk.DiskCache
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 class XyecocApp : Application(), ImageLoaderFactory {
+
+    val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     lateinit var database: AppDatabase
         private set
@@ -23,7 +38,7 @@ class XyecocApp : Application(), ImageLoaderFactory {
     lateinit var networkMonitor: NetworkMonitor
         private set
 
-    lateinit var offlineActionDispatcher: com.xyecoc.mail.data.api.OfflineActionDispatcher
+    lateinit var offlineActionDispatcher: OfflineActionDispatcher
         private set
 
     override fun onCreate() {
@@ -33,10 +48,10 @@ class XyecocApp : Application(), ImageLoaderFactory {
         securePrefs = SecurePrefs(this)
         networkMonitor = NetworkMonitor(this)
 
-        offlineActionDispatcher = com.xyecoc.mail.data.api.OfflineActionDispatcher(
+        offlineActionDispatcher = OfflineActionDispatcher(
             context = this,
             db = database,
-            api = com.xyecoc.mail.data.api.ApiService(),
+            api = ApiService.shared,
             prefs = securePrefs,
             networkMonitor = networkMonitor
         )
@@ -51,50 +66,55 @@ class XyecocApp : Application(), ImageLoaderFactory {
         RemoteConfigManager.initialize()
 
         // Привязка аккаунта к Firebase Analytics, Crashlytics и FCM топикам
-        com.xyecoc.mail.util.FirebaseUserHelper.syncUser(this)
+        FirebaseUserHelper.syncUser(this)
 
-        // Синхронизация фоновой службы и опроса почты
-        MainActivity.syncPeriodicWork(this)
-
-        // Принудительно гасим persistent-уведомление старой фоновой службы
-        com.xyecoc.mail.service.MailForegroundService.stop(this)
+        NotificationHelper.ensureChannel(this)
+        // A first sign-in and late Remote Config activation can both happen
+        // after Application.onCreate, while the activity is already running.
+        applicationScope.launch {
+            combine(securePrefs.tokenFlow, RemoteConfigManager.configUpdates) { token, _ ->
+                Triple(!token.isNullOrBlank(), securePrefs.getNotificationsEnabled() &&
+                    RemoteConfigManager.pushPollEnabled, securePrefs.getPollInterval())
+            }.distinctUntilChanged().collect {
+                MainActivity.syncPeriodicWork(this@XyecocApp)
+            }
+        }
 
         // Подключаем WebSocket для живых уведомлений пока приложение работает
-        com.xyecoc.mail.data.api.SocketManager.shared.attachNetworkMonitor(networkMonitor)
+        SocketManager.shared.attachNetworkMonitor(networkMonitor)
         val initialToken = securePrefs.getToken()
         if (!initialToken.isNullOrBlank()) {
-            com.xyecoc.mail.data.api.SocketManager.shared.connect(initialToken)
+            SocketManager.shared.connect(initialToken)
         }
 
         // Моментальные уведомления через WebSocket если сокет активен
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-            com.xyecoc.mail.data.api.SocketManager.shared.mailUpdatesFlow.collect { update ->
+        applicationScope.launch {
+            SocketManager.shared.mailUpdatesFlow.collect { update ->
                 if (securePrefs.getNotificationsEnabled() && (update.isSuccess() || update.mails != null)) {
                     val mails = update.mails ?: return@collect
                     val knownIds = runCatching { database.mailDao().getMailIdsByFolder("inbox").toHashSet() }.getOrDefault(emptySet())
                     val maxKnownId = runCatching { database.mailDao().getMaxMailId("inbox") ?: 0L }.getOrDefault(0L)
-                    val newUnread = com.xyecoc.mail.util.NotificationHelper.filterNewUnreadMails(
+                    val newUnread = NotificationHelper.filterNewUnreadMails(
                         mails = mails,
                         knownIds = knownIds,
                         maxKnownId = maxKnownId
                     )
                     for (mail in newUnread.take(5)) {
-                        com.xyecoc.mail.util.NotificationHelper.showNewMailNotification(instance, mail)
+                        NotificationHelper.showNewMailNotification(instance, mail)
                     }
                 }
             }
         }
     }
 
-
     override fun newImageLoader(): ImageLoader {
         val cacheSizeMb = RemoteConfigManager.avatarCacheSizeMb.coerceAtLeast(5L)
         return ImageLoader.Builder(this)
             .components {
-                if (android.os.Build.VERSION.SDK_INT >= 28) {
-                    add(coil.decode.ImageDecoderDecoder.Factory())
+                if (Build.VERSION.SDK_INT >= 28) {
+                    add(ImageDecoderDecoder.Factory())
                 } else {
-                    add(coil.decode.GifDecoder.Factory())
+                    add(GifDecoder.Factory())
                 }
             }
             .diskCache {

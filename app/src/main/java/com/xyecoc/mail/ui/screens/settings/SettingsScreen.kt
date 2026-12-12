@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -22,11 +21,12 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -42,6 +42,11 @@ import com.xyecoc.mail.XyecocApp
 import com.xyecoc.mail.ui.components.*
 import com.xyecoc.mail.ui.components.PermissionUtils
 import com.xyecoc.mail.ui.viewmodel.SettingsViewModel
+import com.xyecoc.mail.util.GravatarUtils
+import com.xyecoc.mail.util.RemoteConfigManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private data class SettingsSection(
     val key: String,
@@ -49,6 +54,45 @@ private data class SettingsSection(
     val description: String,
     val icon: ImageVector,
 )
+
+private val TAG_COLORS = listOf(
+    "3B51B5" to "Синий", "008071" to "Бирюзовый", "29733B" to "Зелёный",
+    "B0550D" to "Оранжевый", "C13147" to "Красный", "8D3DB0" to "Фиолетовый",
+)
+
+private val THEME_OPTIONS =
+    listOf("system" to "Системная", "light" to "Светлая", "dark" to "Тёмная", "oled" to "Чёрная OLED")
+
+private val AVATAR_PROVIDERS =
+    listOf(
+        "local" to "Только инициалы",
+        "gravatar" to "Gravatar",
+        "identicon" to "Identicon",
+        "monsterid" to "Monsters",
+        "robohash" to "RoboHash",
+        "robohash2" to "RoboHash (Monsters)",
+        "robohash3" to "RoboHash (Heads)",
+        "robohash4" to "RoboHash (Cats)",
+        "robohash5" to "RoboHash (Humans)",
+        "dicebear_bottts" to "Bottts",
+        "dicebear_adventurer" to "Adventurer",
+        "dicebear_fun-emoji" to "Fun Emoji",
+        "ui_avatars" to "Initials (UI Avatars)",
+    )
+
+private val FILTER_ACTIONS = listOf("delete" to "Удалить", "read" to "Прочитать")
+
+private val POLL_INTERVALS =
+    listOf(
+        1L to "Каждую минуту",
+        2L to "Каждые 2 минуты (очень быстро)",
+        5L to "Каждые 5 минут",
+        15L to "Каждые 15 минут (экономия батареи)",
+        30L to "Каждые 30 минут",
+        60L to "Каждый час",
+    )
+
+private val PERMISSION_GRANTED_COLOR = androidx.compose.ui.graphics.Color(0xFF4CAF50)
 
 @Composable
 fun SettingsScreen(
@@ -129,6 +173,8 @@ fun SettingsScreen(
     val loading by viewModel.isLoading.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val email = remember { XyecocApp.instance.securePrefs.getEmail().orEmpty() }
+    val clipboard = LocalClipboardManager.current
+    val sectionList = androidx.compose.foundation.lazy.rememberLazyListState()
     BackHandler(selected != null) { selected = null }
     LaunchedEffect(status) {
         status?.let {
@@ -148,31 +194,21 @@ fun SettingsScreen(
         Box(Modifier.fillMaxSize().padding(padding).imePadding()) {
             if (active == null)
                 LazyColumn(
-                    contentPadding = PaddingValues(24.dp),
+                    state = sectionList,
+                    contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     item {
-                        SectionLabel("Ваш аккаунт")
-                        Text(
-                            "По-вашему.",
-                            style = MaterialTheme.typography.displaySmall,
-                            modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
-                        )
                         Surface(
                             color = MaterialTheme.colorScheme.inverseSurface,
                             shape = RoundedCornerShape(24.dp),
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                         ) {
                             Row(
-                                Modifier.padding(20.dp),
+                                Modifier.padding(16.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(
-                                    Icons.Default.AlternateEmail,
-                                    null,
-                                    Modifier.size(28.dp),
-                                    tint = MaterialTheme.colorScheme.inverseOnSurface,
-                                )
+                                AccountAvatar(email)
                                 Spacer(Modifier.width(16.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(
@@ -187,9 +223,17 @@ fun SettingsScreen(
                                             MaterialTheme.colorScheme.inverseOnSurface.copy(
                                                 alpha = 0.75f,
                                             ),
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                }
+                                if (email.isNotBlank()) IconButton({
+                                    clipboard.setText(AnnotatedString(email))
+                                    if (android.os.Build.VERSION.SDK_INT < 33)
+                                        viewModel.showFeedback("Адрес скопирован")
+                                }) {
+                                    Icon(Icons.Default.ContentCopy, "Скопировать адрес",
+                                        tint = MaterialTheme.colorScheme.inverseOnSurface)
                                 }
                             }
                         }
@@ -258,10 +302,12 @@ fun SettingsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProfileTab(viewModel: SettingsViewModel, onLoggedOut: () -> Unit) {
     val userEmail = remember { XyecocApp.instance.securePrefs.getEmail().orEmpty() }
     val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
     var firstName by remember { mutableStateOf("") }
     var lastName by remember { mutableStateOf("") }
     var signature by remember { mutableStateOf("") }
@@ -291,12 +337,7 @@ fun ProfileTab(viewModel: SettingsViewModel, onLoggedOut: () -> Unit) {
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Default.AccountCircle,
-                    contentDescription = null,
-                    modifier = Modifier.size(40.dp),
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
+                AccountAvatar(userEmail)
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -371,9 +412,8 @@ fun ProfileTab(viewModel: SettingsViewModel, onLoggedOut: () -> Unit) {
             fontWeight = FontWeight.Bold,
         )
         Spacer(modifier = Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("system" to "Системная", "light" to "Светлая", "dark" to "Тёмная").forEach {
-                (key, label) ->
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            THEME_OPTIONS.forEach { (key, label) ->
                 FilterChip(
                     selected = selectedTheme == key,
                     onClick = {
@@ -397,23 +437,8 @@ fun ProfileTab(viewModel: SettingsViewModel, onLoggedOut: () -> Unit) {
             androidx.compose.foundation.lazy.LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val providers =
-                    listOf(
-                        "gravatar" to "Gravatar",
-                        "identicon" to "Identicon",
-                        "monsterid" to "Monsters",
-                        "robohash" to "RoboHash",
-                        "robohash2" to "RoboHash (Monsters)",
-                        "robohash3" to "RoboHash (Heads)",
-                        "robohash4" to "RoboHash (Cats)",
-                        "robohash5" to "RoboHash (Humans)",
-                        "dicebear_bottts" to "Bottts",
-                        "dicebear_adventurer" to "Adventurer",
-                        "dicebear_fun-emoji" to "Fun Emoji",
-                        "ui_avatars" to "Initials (UI Avatars)",
-                    )
-                items(providers.size) { index ->
-                    val (key, label) = providers[index]
+                items(AVATAR_PROVIDERS.size) { index ->
+                    val (key, label) = AVATAR_PROVIDERS[index]
                     FilterChip(
                         selected = selectedAvatarProvider == key,
                         onClick = {
@@ -431,14 +456,19 @@ fun ProfileTab(viewModel: SettingsViewModel, onLoggedOut: () -> Unit) {
 
         Button(
             onClick = {
-                context.imageLoader.diskCache?.clear()
-                context.imageLoader.memoryCache?.clear()
-                android.widget.Toast.makeText(
-                        context,
-                        "Кеш очищен",
-                        android.widget.Toast.LENGTH_SHORT,
-                    )
-                    .show()
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        context.imageLoader.diskCache?.clear()
+                    }
+                    context.imageLoader.memoryCache?.clear()
+                    GravatarUtils.clearCache()
+                    android.widget.Toast.makeText(
+                            context,
+                            "Кеш очищен",
+                            android.widget.Toast.LENGTH_SHORT,
+                        )
+                        .show()
+                }
             },
             colors =
                 ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
@@ -469,11 +499,6 @@ fun ProfileTab(viewModel: SettingsViewModel, onLoggedOut: () -> Unit) {
 fun SecurityTab(viewModel: SettingsViewModel) {
     val secInfo by viewModel.securityInfo.collectAsStateWithLifecycle()
     val qrData by viewModel.qrData.collectAsStateWithLifecycle()
-    val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
-
-    LaunchedEffect(Unit) {
-        viewModel.refreshSecurity()
-    }
 
     var oldPass by remember { mutableStateOf("") }
     var newPass by remember { mutableStateOf("") }
@@ -487,16 +512,6 @@ fun SecurityTab(viewModel: SettingsViewModel) {
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
     ) {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            if (isLoading) {
-                LinearProgressIndicator(modifier = Modifier.weight(1f))
-            } else {
-                Spacer(modifier = Modifier.weight(1f))
-            }
-            IconButton(onClick = viewModel::refreshSecurity, enabled = !isLoading) {
-                Icon(Icons.Default.Refresh, contentDescription = "Обновить безопасность")
-            }
-        }
         Text(
             "Смена пароля",
             style = MaterialTheme.typography.titleMedium,
@@ -875,7 +890,7 @@ fun FoldersTagsTab(viewModel: SettingsViewModel) {
 
     var folderName by remember { mutableStateOf("") }
     var tagName by remember { mutableStateOf("") }
-    var tagColor by remember { mutableStateOf("3B51B5") }
+    var tagColor by rememberSaveable { mutableStateOf("3B51B5") }
 
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
@@ -939,6 +954,27 @@ fun FoldersTagsTab(viewModel: SettingsViewModel) {
         )
         Spacer(modifier = Modifier.height(12.dp))
 
+        androidx.compose.foundation.lazy.LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            items(TAG_COLORS, key = { it.first }) { (hex, label) ->
+                IconToggleButton(
+                    modifier = Modifier.semantics { contentDescription = label },
+                    checked = tagColor == hex,
+                    onCheckedChange = { tagColor = hex },
+                    colors = IconButtonDefaults.iconToggleButtonColors(
+                        checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    ),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        TagMarker(hex, 30.dp)
+                        if (hex == tagColor) Icon(Icons.Default.Check, null, Modifier.size(18.dp),
+                            tint = androidx.compose.ui.graphics.Color.White)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
         Row(modifier = Modifier.fillMaxWidth()) {
             OutlinedTextField(
                 value = tagName,
@@ -971,21 +1007,7 @@ fun FoldersTagsTab(viewModel: SettingsViewModel) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        val safeTagColor =
-                            remember(tag.color) {
-                                runCatching {
-                                        androidx.compose.ui.graphics.Color(
-                                            android.graphics.Color.parseColor(
-                                                "#" + tag.color.trim().removePrefix("#"),
-                                            ),
-                                        )
-                                    }
-                                    .getOrDefault(androidx.compose.ui.graphics.Color(0xFFADACF1))
-                            }
-                        Box(
-                            modifier =
-                                Modifier.size(16.dp).clip(CircleShape).background(safeTagColor),
-                        )
+                        TagMarker(tag.color)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(tag.name, fontWeight = FontWeight.Medium)
                     }
@@ -1041,7 +1063,7 @@ fun FiltersTab(viewModel: SettingsViewModel) {
         Spacer(modifier = Modifier.height(8.dp))
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("delete" to "Удалить", "read" to "Прочитать").forEach { (act, label) ->
+            FILTER_ACTIONS.forEach { (act, label) ->
                 FilterChip(
                     selected = actionType == act,
                     onClick = { actionType = act },
@@ -1132,33 +1154,32 @@ fun AliasesTab(viewModel: SettingsViewModel) {
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            "Вы можете получать и отправлять почту с нескольких адресов в одном ящике.",
+            "Письма с дополнительных адресов приходят в этот ящик. Отправка доступна с основного адреса.",
             style = MaterialTheme.typography.bodySmall,
         )
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        Row(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             OutlinedTextField(
                 value = newAlias,
                 onValueChange = {
                     newAlias = it.filter { char -> char.isLetterOrDigit() || char == '.' }
                 },
-                label = { Text("Логин алиаса (мин. 10 симв.)") },
+                label = { Text("Логин от 3 символов") },
+                singleLine = true,
                 suffix = { Text("@xyecoc.com") },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
             )
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             Button(
                 onClick = {
-                    if (newAlias.length >= 10) {
-                        viewModel.createAlias(newAlias + "@xyecoc.com")
-                        newAlias = ""
-                    }
+                    viewModel.createAlias(newAlias + "@xyecoc.com")
+                    newAlias = ""
                 },
-                enabled = newAlias.length >= 10,
-                modifier = Modifier.height(56.dp),
+                enabled = newAlias.length >= 3,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 shape = RoundedCornerShape(16.dp),
             ) {
                 Text("Добавить")
@@ -1204,20 +1225,6 @@ fun AliasesTab(viewModel: SettingsViewModel) {
 fun AboutTab() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val rc = com.xyecoc.mail.util.RemoteConfigManager
-    val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
-    var fcmToken by remember { mutableStateOf("") }
-
-    LaunchedEffect(Unit) {
-        try {
-            com.google.firebase.messaging.FirebaseMessaging.getInstance()
-                .token
-                .addOnSuccessListener { token ->
-                    if (!token.isNullOrBlank()) {
-                        fcmToken = token
-                    }
-                }
-        } catch (_: Exception) {}
-    }
 
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -1339,8 +1346,9 @@ fun AboutTab() {
 fun NotificationsTab() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val prefs = com.xyecoc.mail.XyecocApp.instance.securePrefs
-    var notificationsEnabled by remember { mutableStateOf(prefs.getNotificationsEnabled()) }
-    var pollInterval by remember { mutableStateOf(prefs.getPollInterval()) }
+    val configVersion by RemoteConfigManager.configUpdates.collectAsStateWithLifecycle()
+    var notificationsEnabled by remember(configVersion) { mutableStateOf(prefs.getNotificationsEnabled()) }
+    var pollInterval by remember(configVersion) { mutableStateOf(prefs.getPollInterval()) }
 
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -1383,41 +1391,34 @@ fun NotificationsTab() {
                     Spacer(Modifier.height(16.dp))
 
                     Text(
-                        "Интервал фоновой проверки писем:",
+                        "Интервал фоновой проверки писем",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Spacer(Modifier.height(8.dp))
 
-                    val intervals =
-                        listOf(
-                            1L to "Каждую минуту (максимальная скорость ⚡ — по умолчанию)",
-                            2L to "Каждые 2 минуты (очень быстро)",
-                            5L to "Каждые 5 минут",
-                            15L to "Каждые 15 минут (экономия батареи)",
-                            30L to "Каждые 30 минут",
-                            60L to "Каждый час",
-                        )
+                    Text(
+                        "Android может отложить проверку в режиме энергосбережения или без сети.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    val selectInterval: (Long) -> Unit = { minutes ->
+                        pollInterval = minutes
+                        prefs.savePollInterval(minutes)
+                        com.xyecoc.mail.MainActivity.syncPeriodicWork(context)
+                    }
 
-                    intervals.forEach { (minutes, label) ->
+                    POLL_INTERVALS.forEach { (minutes, label) ->
                         Row(
                             modifier =
                                 Modifier.fillMaxWidth()
-                                    .clickable {
-                                        pollInterval = minutes
-                                        prefs.savePollInterval(minutes)
-                                        com.xyecoc.mail.MainActivity.syncPeriodicWork(context)
-                                    }
+                                    .clickable { selectInterval(minutes) }
                                     .padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             RadioButton(
                                 selected = pollInterval == minutes,
-                                onClick = {
-                                    pollInterval = minutes
-                                    prefs.savePollInterval(minutes)
-                                    com.xyecoc.mail.MainActivity.syncPeriodicWork(context)
-                                },
+                                onClick = { selectInterval(minutes) },
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(label, style = MaterialTheme.typography.bodyMedium)
@@ -1467,89 +1468,48 @@ fun NotificationsTab() {
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Для стабильной доставки уведомлений без задержек требуются системные разрешения.",
+                    "Проверьте, разрешает ли Android показывать уведомления и проверять почту в фоне.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(12.dp))
 
-                // Разрешение уведомлений
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "Уведомления в системе",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            if (hasNotifPermission) "Разрешено" else "Запрещено в настройках",
-                            style = MaterialTheme.typography.bodySmall,
-                            color =
-                                if (hasNotifPermission)
-                                    androidx.compose.ui.graphics.Color(0xFF4CAF50)
-                                else MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    if (!hasNotifPermission) {
-                        FilledTonalButton(
-                            onClick = { PermissionUtils.openNotificationSettings(context) },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            Text("Включить", style = MaterialTheme.typography.labelMedium)
-                        }
-                    } else {
-                        Icon(
-                            Icons.Default.CheckCircle,
-                            contentDescription = null,
-                            tint = androidx.compose.ui.graphics.Color(0xFF4CAF50),
-                        )
-                    }
-                }
+                PermissionStatusRow(
+                    title = "Уведомления в системе",
+                    statusText = if (hasNotifPermission) "Разрешено" else "Запрещено в настройках",
+                    isGranted = hasNotifPermission,
+                    actionLabel = "Включить",
+                    onAction = { PermissionUtils.openNotificationSettings(context) },
+                )
 
                 Spacer(Modifier.height(12.dp))
                 HorizontalDivider()
                 Spacer(Modifier.height(12.dp))
 
-                // Фоновая работа / Оптимизация батареи
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "Работа в фоновом режиме",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            if (hasBatteryIgnored) "Без ограничений"
-                            else "Ограничено системой (Doze)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color =
-                                if (hasBatteryIgnored)
-                                    androidx.compose.ui.graphics.Color(0xFF4CAF50)
-                                else MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    if (!hasBatteryIgnored) {
-                        FilledTonalButton(
-                            onClick = { PermissionUtils.requestIgnoreBatteryOptimization(context) },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            Text("Разрешить", style = MaterialTheme.typography.labelMedium)
-                        }
-                    } else {
-                        Icon(
-                            Icons.Default.CheckCircle,
-                            contentDescription = null,
-                            tint = androidx.compose.ui.graphics.Color(0xFF4CAF50),
-                        )
-                    }
+                PermissionStatusRow(
+                    title = "Энергосбережение Android",
+                    statusText =
+                        if (hasBatteryIgnored) "Без ограничений"
+                        else "Ограничено системой (Doze)",
+                    isGranted = hasBatteryIgnored,
+                    actionLabel = "Разрешить",
+                    onAction = { PermissionUtils.requestIgnoreBatteryOptimization(context) },
+                )
+
+                if (remember(context) { PermissionUtils.hasAppSavingSettings(context) }) {
+                    HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                    Text("Энергосбережение производителя", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Если письма появляются только после входа, найдите Xyecoc Mail в списке приложений и выберите «Нет ограничений». Это отдельная настройка телефона.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { PermissionUtils.openAppSavingSettings(context) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Открыть управление энергосбережением") }
                 }
 
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
@@ -1557,43 +1517,15 @@ fun NotificationsTab() {
                     HorizontalDivider()
                     Spacer(Modifier.height(12.dp))
 
-                    // Точные таймеры (Exact Alarms)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Точные таймеры (опрос 1–5 мин)",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                if (hasExactAlarm) "Разрешено системой"
-                                else "Ограничено (может задерживаться)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color =
-                                    if (hasExactAlarm)
-                                        androidx.compose.ui.graphics.Color(0xFF4CAF50)
-                                    else MaterialTheme.colorScheme.error,
-                            )
-                        }
-                        if (!hasExactAlarm) {
-                            FilledTonalButton(
-                                onClick = { PermissionUtils.requestExactAlarmPermission(context) },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
-                                Text("Разрешить", style = MaterialTheme.typography.labelMedium)
-                            }
-                        } else {
-                            Icon(
-                                Icons.Default.CheckCircle,
-                                contentDescription = null,
-                                tint = androidx.compose.ui.graphics.Color(0xFF4CAF50),
-                            )
-                        }
-                    }
+                    PermissionStatusRow(
+                        title = "Точные таймеры (опрос 1–5 мин)",
+                        statusText =
+                            if (hasExactAlarm) "Разрешено системой"
+                            else "Ограничено (может задерживаться)",
+                        isGranted = hasExactAlarm,
+                        actionLabel = "Разрешить",
+                        onAction = { PermissionUtils.requestExactAlarmPermission(context) },
+                    )
                 }
             }
         }
@@ -1629,6 +1561,48 @@ fun NotificationsTab() {
             )
             Spacer(Modifier.width(8.dp))
             Text("Отправить тестовое уведомление")
+        }
+    }
+}
+
+@Composable
+private fun PermissionStatusRow(
+    title: String,
+    statusText: String,
+    isGranted: Boolean,
+    actionLabel: String,
+    onAction: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                statusText,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isGranted) PERMISSION_GRANTED_COLOR else MaterialTheme.colorScheme.error,
+            )
+        }
+        if (!isGranted) {
+            FilledTonalButton(
+                onClick = onAction,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text(actionLabel, style = MaterialTheme.typography.labelMedium)
+            }
+        } else {
+            Icon(
+                Icons.Default.CheckCircle,
+                contentDescription = null,
+                tint = PERMISSION_GRANTED_COLOR,
+            )
         }
     }
 }

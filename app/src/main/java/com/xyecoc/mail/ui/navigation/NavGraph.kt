@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.compose.runtime.*
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -21,19 +22,17 @@ import com.xyecoc.mail.ui.screens.compose.ComposeScreen
 import com.xyecoc.mail.ui.screens.inbox.InboxScreen
 import com.xyecoc.mail.ui.screens.reader.ReaderScreen
 import com.xyecoc.mail.ui.screens.settings.SettingsScreen
-import com.xyecoc.mail.ui.screens.support.SupportScreen
+import com.xyecoc.mail.util.ExternalLinks
 
 object Screen {
     const val Login = "login"
     const val Register = "register"
-    const val ForgotPassword = "forgot_password"
     const val TwoFactor = "two_factor"
     const val Inbox = "inbox"
     const val Reader = "reader/{mailId}"
     const val Compose =
         "compose?to={to}&subject={subject}&body={body}&replyTo={replyTo}&draftId={draftId}"
     const val Settings = "settings"
-    const val Support = "support"
 
     fun createReader(mailId: Long) = "reader/$mailId"
 
@@ -66,6 +65,9 @@ internal fun NavController.recoverMissingChallenge(entry: NavBackStackEntry) {
     navigateClearingBackStack(Screen.Login)
 }
 
+private val AUTHENTICATED_ROUTES =
+    setOf(Screen.Inbox, Screen.Reader, Screen.Compose, Screen.Settings)
+
 class AuthChallengeViewModel : ViewModel() {
     var credentials by mutableStateOf<Pair<String, String>?>(null)
 }
@@ -73,15 +75,15 @@ class AuthChallengeViewModel : ViewModel() {
 @Composable
 fun AppNavGraph() {
     val navController = rememberNavController()
+    val context = LocalContext.current
+    val openSupport = { ExternalLinks.openSupport(context) }
     val challenge: AuthChallengeViewModel = viewModel()
     val token by XyecocApp.instance.securePrefs.tokenFlow.collectAsStateWithLifecycle()
     val hasToken = !token.isNullOrBlank()
     val startDestination = remember { if (hasToken) Screen.Inbox else Screen.Login }
 
     val entry by navController.currentBackStackEntryAsState()
-    val authenticatedRoute =
-        entry?.destination?.route in
-            setOf(Screen.Inbox, Screen.Reader, Screen.Compose, Screen.Settings, Screen.Support)
+    val authenticatedRoute = entry?.destination?.route in AUTHENTICATED_ROUTES
 
     val pendingCompose by
         com.xyecoc.mail.util.MailIntentHandler.pendingCompose.collectAsStateWithLifecycle()
@@ -116,7 +118,7 @@ fun AppNavGraph() {
         composable(Screen.Login) {
             LoginScreen(
                 onNavigateToRegister = { navController.navigate(Screen.Register) },
-                onNavigateToForgotPassword = { navController.navigate(Screen.ForgotPassword) },
+                onNavigateToForgotPassword = openSupport,
                 onNavigateToTwoFactor = { email, pass ->
                     challenge.credentials = email to pass
                     navController.navigate(Screen.TwoFactor) { launchSingleTop = true }
@@ -137,12 +139,6 @@ fun AppNavGraph() {
                         popUpTo(Screen.Login) { inclusive = true }
                     }
                 },
-            )
-        }
-
-        composable(Screen.ForgotPassword) {
-            ForgotPasswordScreen(
-                onNavigateBack = { navController.popBackStack() },
             )
         }
 
@@ -188,7 +184,7 @@ fun AppNavGraph() {
                 viewModel = inboxModel,
                 onComposeClick = { navController.navigate(Screen.createCompose()) },
                 onSettingsClick = { navController.navigate(Screen.Settings) },
-                onSupportClick = { navController.navigate(Screen.Support) },
+                onSupportClick = openSupport,
             )
         }
 
@@ -252,10 +248,6 @@ fun AppNavGraph() {
                 draftId = backStackEntry.arguments?.getString("draftId")?.toLongOrNull(),
                 onNavigateBack = { navController.popBackStack() },
             )
-        }
-
-        composable(Screen.Support) {
-            SupportScreen(onNavigateBack = { navController.popBackStack() })
         }
 
         composable(Screen.Settings) {

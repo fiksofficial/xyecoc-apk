@@ -4,7 +4,6 @@ import android.util.Log
 import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.Response
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import okio.Buffer
 
 class SanitizingLoggingInterceptor(
@@ -15,11 +14,16 @@ class SanitizingLoggingInterceptor(
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
         if (isDebug) {
-            val safeUrl = request.url.newBuilder().removeAllQueryParameters("token").build()
+            val safeUrl = ApiLogSanitizer.sanitize(
+                request.url.newBuilder().removeAllQueryParameters("token").build().toString()
+            )
             logger("${request.method} $safeUrl")
         }
         val response = chain.proceed(request)
-        if (isDebug) logger("${response.code} ${request.url.host}${request.url.encodedPath}")
+        if (isDebug) {
+            val safePath = ApiLogSanitizer.sanitize("${request.url.host}${request.url.encodedPath}")
+            logger("${response.code} $safePath")
+        }
         return response
     }
 

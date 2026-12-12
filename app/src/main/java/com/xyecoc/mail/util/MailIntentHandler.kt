@@ -48,10 +48,6 @@ object MailIntentHandler {
         val parsedCompose = parseIntent(intent, context)
         if (parsedCompose != null) {
             _pendingCompose.value = parsedCompose
-            Log.d(
-                TAG,
-                "Parsed pending compose data: to=${parsedCompose.to}, subject=${parsedCompose.subject}, attachments=${parsedCompose.attachmentUris.size}",
-            )
         }
     }
 
@@ -81,7 +77,12 @@ object MailIntentHandler {
                 data != null &&
                 data.scheme.equals("mailto", ignoreCase = true)
         ) {
-            return parseMailtoUri(data)
+            val mail = parseMailtoUri(data)
+            return mail.copy(
+                to = mail.to.ifBlank { extractEmails(intent) },
+                subject = mail.subject.ifBlank { intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty() },
+                body = mail.body.ifBlank { intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty() },
+            )
         }
 
         // 2. Check ACTION_SEND ("Отправить с помощью" / Share single item)
@@ -139,41 +140,29 @@ object MailIntentHandler {
     }
 
     fun parseMailtoUri(uri: Uri): PendingComposeData {
-        val uriString = uri.toString()
-        val subject = uri.getQueryParameter("subject") ?: ""
-        val body = uri.getQueryParameter("body") ?: ""
-        val queryTo = uri.getQueryParameter("to") ?: ""
-        val queryCc = uri.getQueryParameter("cc") ?: ""
-
-        // Extract raw recipient part from mailto:... or mailto://...
-        var rawAddress =
-            when {
-                uriString.startsWith("mailto://", ignoreCase = true) -> uriString.substring(9)
-                uriString.startsWith("mailto:", ignoreCase = true) -> uriString.substring(7)
-                else -> uri.schemeSpecificPart ?: ""
+        // Standard mailto: URIs are opaque on Android. Split before decoding so
+        // escaped '&', '?' and '=' stay in the value and '+' stays a literal plus.
+        val encoded = uri.encodedSchemeSpecificPart.orEmpty()
+        val recipients = linkedSetOf<String>()
+        fun addRecipients(value: String) {
+            Uri.decode(value).split(',', ';').map { it.trim() }
+                .filterTo(recipients) { it.isNotBlank() && '\r' !in it && '\n' !in it }
+        }
+        addRecipients(encoded.substringBefore('?').trim('/'))
+        var subject: String? = null
+        var body: String? = null
+        for (field in encoded.substringAfter('?', "").splitToSequence('&')) {
+            val value = field.substringAfter('=', "")
+            when (Uri.decode(field.substringBefore('=')).lowercase()) {
+                "to", "cc" -> addRecipients(value)
+                "subject" -> if (subject == null) subject = Uri.decode(value)
+                "body" -> if (body == null) body = Uri.decode(value)
             }
-
-        rawAddress = rawAddress.substringBefore("?").trim()
-        while (rawAddress.startsWith("/")) {
-            rawAddress = rawAddress.removePrefix("/")
         }
-
-        val recipients = mutableListOf<String>()
-        if (rawAddress.isNotBlank()) {
-            recipients.add(Uri.decode(rawAddress))
-        }
-        if (queryTo.isNotBlank()) {
-            recipients.add(queryTo)
-        }
-        if (queryCc.isNotBlank()) {
-            recipients.add(queryCc)
-        }
-
-        val finalTo = recipients.filter { it.isNotBlank() }.joinToString(", ")
         return PendingComposeData(
-            to = finalTo,
-            subject = subject,
-            body = body,
+            to = recipients.joinToString(", "),
+            subject = subject.orEmpty().replace('\r', ' ').replace('\n', ' '),
+            body = body.orEmpty(),
         )
     }
 
@@ -194,6 +183,9 @@ object MailIntentHandler {
     fun loadAttachmentFromUri(context: Context, uri: Uri): Attachment? {
         return try {
             var name = "file"
+            var declaredSize: Long? = null
+            val maxSizeMb = RemoteConfigManager.maxAttachmentSizeMb.coerceAtLeast(1L)
+            val maxSizeBytes = maxSizeMb * 1024L * 1024L
             val contentResolver = context.contentResolver
             contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) {
@@ -201,6 +193,10 @@ object MailIntentHandler {
                         cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
                     if (nameIndex != -1) {
                         name = cursor.getString(nameIndex) ?: name
+                    }
+                    val sizeIndex = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                    if (sizeIndex != -1 && !cursor.isNull(sizeIndex)) {
+                        declaredSize = cursor.getLong(sizeIndex)
                     }
                 }
             }
@@ -210,17 +206,34 @@ object MailIntentHandler {
                     if (clean.isNotBlank()) name = clean
                 }
             }
+            val size = declaredSize
+            if (size != null && size > maxSizeBytes) {
+                Log.w(
+                    TAG,
+                    "File $name is too large: $size bytes > limit ${maxSizeMb}MB",
+                )
+                return null
+            }
 
             contentResolver.openInputStream(uri)?.use { inputStream ->
-                val bytes = inputStream.readBytes()
-                val maxSizeMb = RemoteConfigManager.maxAttachmentSizeMb
-                if (bytes.size > maxSizeMb * 1024 * 1024) {
-                    Log.w(
-                        TAG,
-                        "File $name is too large: ${bytes.size} bytes > limit ${maxSizeMb}MB",
-                    )
-                    return null
+                val initialCapacity = size?.coerceIn(4096L, 65536L)?.toInt() ?: 8192
+                val output = java.io.ByteArrayOutputStream(initialCapacity)
+                val buffer = ByteArray(8192)
+                var totalBytes = 0L
+                while (true) {
+                    val read = inputStream.read(buffer)
+                    if (read == -1) break
+                    totalBytes += read
+                    if (totalBytes > maxSizeBytes) {
+                        Log.w(
+                            TAG,
+                            "File $name is too large: > limit ${maxSizeMb}MB",
+                        )
+                        return null
+                    }
+                    output.write(buffer, 0, read)
                 }
+                val bytes = output.toByteArray()
                 val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
                 val extension = name.substringAfterLast('.', "")
                 Attachment(

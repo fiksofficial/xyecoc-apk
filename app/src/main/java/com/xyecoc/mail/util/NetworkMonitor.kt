@@ -38,10 +38,14 @@ class NetworkMonitor(
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 ) : INetworkMonitor {
 
-    private val _isConnected = MutableStateFlow(checkInitialConnection())
+    private val initialCaps = activeCapabilities()
+
+    private val _isConnected = MutableStateFlow(
+        initialCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    )
     override val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
-    private val _networkType = MutableStateFlow(checkInitialNetworkType())
+    private val _networkType = MutableStateFlow(extractNetworkType(initialCaps))
     override val networkType: StateFlow<NetworkType> = _networkType.asStateFlow()
 
     private val _networkTransitions = MutableSharedFlow<NetworkTransition>(extraBufferCapacity = 16)
@@ -65,7 +69,21 @@ class NetworkMonitor(
         }
 
         override fun onLost(network: Network) {
-            val oldType = _networkType.value
+            // Avoid spurious Lost transitions during Wi-Fi <-> Cellular handover when another active network exists.
+            val currentActive = connectivityManager?.activeNetwork
+            if (currentActive != null && currentActive != network) {
+                val activeCaps = connectivityManager.getNetworkCapabilities(currentActive)
+                if (activeCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true) {
+                    val newType = extractNetworkType(activeCaps)
+                    val oldType = _networkType.value
+                    _isConnected.value = true
+                    _networkType.value = newType
+                    if (oldType != NetworkType.NONE && newType != NetworkType.NONE && oldType != newType) {
+                        _networkTransitions.tryEmit(NetworkTransition.Changed(oldType, newType))
+                    }
+                    return
+                }
+            }
             _isConnected.value = false
             _networkType.value = NetworkType.NONE
             _networkTransitions.tryEmit(NetworkTransition.Lost)
@@ -106,18 +124,10 @@ class NetworkMonitor(
         }
     }
 
-    private fun checkInitialConnection(): Boolean {
-        val cm = connectivityManager ?: return false
-        val activeNetwork = cm.activeNetwork ?: return false
-        val capabilities = cm.getNetworkCapabilities(activeNetwork) ?: return false
-        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-    }
-
-    private fun checkInitialNetworkType(): NetworkType {
-        val cm = connectivityManager ?: return NetworkType.NONE
-        val activeNetwork = cm.activeNetwork ?: return NetworkType.NONE
-        val capabilities = cm.getNetworkCapabilities(activeNetwork) ?: return NetworkType.NONE
-        return extractNetworkType(capabilities)
+    private fun activeCapabilities(): NetworkCapabilities? {
+        val cm = connectivityManager ?: return null
+        val activeNetwork = cm.activeNetwork ?: return null
+        return cm.getNetworkCapabilities(activeNetwork)
     }
 
     private fun extractNetworkType(capabilities: NetworkCapabilities?): NetworkType {

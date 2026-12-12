@@ -36,9 +36,11 @@ data class OutboxAttachmentMeta(
 
 data class ReportViolationPayload(
     val mailId: Long,
-    val violationType: String
+    val violationType: String,
+    val folder: String? = null,
 )
 
 data class BlockSenderPayload(
-    val mailId: Long
+    val mailId: Long,
+    val folder: String? = null,
 )

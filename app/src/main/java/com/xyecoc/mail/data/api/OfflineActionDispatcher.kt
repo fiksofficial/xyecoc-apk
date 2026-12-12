@@ -26,10 +26,11 @@ class OfflineActionDispatcher(
     private val prefs: SecurePrefs,
     private val networkMonitor: INetworkMonitor,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-    private val gson: Gson = Gson(),
+    private val gson: Gson = ApiService.sharedGson,
     private val outboxAttachmentManager: OutboxAttachmentManager = OutboxAttachmentManager(context),
 ) {
     private val dispatchMutex = Mutex()
+    val isOnline: Boolean get() = networkMonitor.isConnected.value
 
     init {
         scope.launch {
@@ -110,7 +111,7 @@ class OfflineActionDispatcher(
 
         return try {
             when (ActionType.valueOf(action.actionType)) {
-                ActionType.MAIL_ACTION -> {
+                ActionType.MAIL_ACTION, ActionType.ASSIGN_TAG -> {
                     val payload = gson.fromJson(action.payloadJson, MailActionPayload::class.java)
                     val normalizedValue = normalizeActionValue(payload.value)
                     val req =
@@ -126,7 +127,7 @@ class OfflineActionDispatcher(
                                     "value" to normalizedValue,
                                 ),
                         )
-                    val resp = api.request(req, object : TypeToken<ApiResponse<Any>>() {})
+                    val resp = api.request(req, ApiService.ANY_RESPONSE_TYPE)
                     classifyResponse(resp)
                 }
 
@@ -145,7 +146,7 @@ class OfflineActionDispatcher(
                                     "value" to null,
                                 ),
                         )
-                    val resp = api.request(req, object : TypeToken<ApiResponse<Any>>() {})
+                    val resp = api.request(req, ApiService.ANY_RESPONSE_TYPE)
                     classifyResponse(resp)
                 }
 
@@ -158,7 +159,7 @@ class OfflineActionDispatcher(
                             token = token,
                             pageId = "/${payload.folder}/",
                         )
-                    val resp = api.request(req, object : TypeToken<ApiResponse<Any>>() {})
+                    val resp = api.request(req, ApiService.ANY_RESPONSE_TYPE)
                     classifyResponse(resp)
                 }
 
@@ -171,7 +172,7 @@ class OfflineActionDispatcher(
                             mapOf("filename" to meta.fileName, "content" to base64)
                         }
                     val req = createSendRequest(payload, token, attachesMapped)
-                    val resp = api.request(req, object : TypeToken<ApiResponse<Any>>() {})
+                    val resp = api.request(req, ApiService.ANY_RESPONSE_TYPE)
                     val outcome = classifyResponse(resp)
                     if (outcome is ExecutionResult.Success) {
                         outboxAttachmentManager.cleanup(payload.attachments)
@@ -182,40 +183,20 @@ class OfflineActionDispatcher(
                 ActionType.REPORT_VIOLATION -> {
                     val payload =
                         gson.fromJson(action.payloadJson, ReportViolationPayload::class.java)
-                    val req =
-                        RequestPayload(
-                            service = "mail",
-                            action = "mail-action",
-                            token = token,
-                            data =
-                                mapOf(
-                                    "id" to payload.mailId,
-                                    "action" to "violation",
-                                    "value" to payload.violationType,
-                                ),
-                        )
-                    val resp = api.request(req, object : TypeToken<ApiResponse<Any>>() {})
+                    val req = senderActionRequest(token, payload.mailId, payload.folder, payload.violationType)
+                    val resp = api.request(req, ApiService.ANY_RESPONSE_TYPE)
                     classifyResponse(resp)
                 }
 
                 ActionType.BLOCK_SENDER -> {
                     val payload = gson.fromJson(action.payloadJson, BlockSenderPayload::class.java)
-                    val req =
-                        RequestPayload(
-                            service = "mail",
-                            action = "mail-action",
-                            token = token,
-                            data =
-                                mapOf(
-                                    "id" to payload.mailId,
-                                    "action" to "block",
-                                    "value" to null,
-                                ),
-                        )
-                    val resp = api.request(req, object : TypeToken<ApiResponse<Any>>() {})
+                    val req = senderActionRequest(token, payload.mailId, payload.folder, null)
+                    val resp = api.request(req, ApiService.ANY_RESPONSE_TYPE)
                     classifyResponse(resp)
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             ExecutionResult.RetryableError(e.localizedMessage ?: "Network exception")
         }
@@ -245,26 +226,22 @@ class OfflineActionDispatcher(
         val snapshot = action.previousStateJson ?: return
         try {
             when (ActionType.valueOf(action.actionType)) {
-                ActionType.MAIL_ACTION -> {
+                ActionType.MAIL_ACTION, ActionType.ASSIGN_TAG -> {
                     val restoredMail = gson.fromJson(snapshot, MailItem::class.java)
                     db.mailDao().insertMail(restoredMail)
                 }
                 ActionType.BATCH_DELETE -> {
-                    val restoredList =
-                        gson.fromJson<List<MailItem>>(
-                            snapshot,
-                            object : TypeToken<List<MailItem>>() {}.type,
-                        )
-                    db.mailDao().insertMails(restoredList)
+                    val restoredList = gson.fromJson<List<MailItem>>(snapshot, MAIL_LIST_TYPE)
+                    if (!restoredList.isNullOrEmpty()) {
+                        db.mailDao().insertMails(restoredList)
+                    }
                 }
                 ActionType.MARK_ALL_READ -> {
-                    val unreadIds =
-                        gson.fromJson<List<Long>>(
-                            snapshot,
-                            object : TypeToken<List<Long>>() {}.type,
-                        )
-                    for (id in unreadIds) {
-                        db.mailDao().updateReadStatus(id, false)
+                    val unreadIds = gson.fromJson<List<Long>>(snapshot, LONG_LIST_TYPE)
+                    if (!unreadIds.isNullOrEmpty()) {
+                        unreadIds.chunked(900).forEach { chunk ->
+                            db.mailDao().updateReadStatusForIds(chunk, false)
+                        }
                     }
                 }
                 ActionType.SEND_MAIL -> {
@@ -294,7 +271,26 @@ class OfflineActionDispatcher(
     }
 
     companion object {
+        internal fun senderActionRequest(
+            token: String,
+            mailId: Long,
+            folder: String?,
+            violation: String?,
+        ) = RequestPayload(
+            service = "mail",
+            action = "mail-action",
+            token = token,
+            pageId = "/${folder?.takeIf { it.isNotBlank() } ?: "inbox"}/",
+            data = mapOf(
+                "id" to mailId,
+                "action" to if (violation == null) "block" else "violation",
+                "value" to violation,
+            ),
+        )
+
         private const val TAG = "OfflineDispatcher"
+        private val MAIL_LIST_TYPE = object : TypeToken<List<MailItem>>() {}.type
+        private val LONG_LIST_TYPE = object : TypeToken<List<Long>>() {}.type
 
         /**
          * Gson deserializes untyped numeric JSON values (e.g. a folder id stored in

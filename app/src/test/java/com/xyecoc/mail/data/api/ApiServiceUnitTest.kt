@@ -91,7 +91,10 @@ class ApiServiceUnitTest {
             .format(DateTimeFormatter.RFC_1123_DATE_TIME)
         val parsedHttpDate = ApiService.parseRetryAfterSeconds(futureHttpDate)
         assertNotNull(parsedHttpDate)
-        assertTrue(parsedHttpDate!! >= 0L)
+        assertTrue("Expected relative delta around 90s, got $parsedHttpDate", parsedHttpDate!! in 60L..120L)
+        val pastHttpDate = ZonedDateTime.now(java.time.ZoneOffset.UTC).minusSeconds(60)
+            .format(DateTimeFormatter.RFC_1123_DATE_TIME)
+        assertEquals(0L, ApiService.parseRetryAfterSeconds(pastHttpDate))
         assertNull(ApiService.parseRetryAfterSeconds("invalid"))
     }
 

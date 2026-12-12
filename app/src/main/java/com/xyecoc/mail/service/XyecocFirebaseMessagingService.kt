@@ -1,11 +1,9 @@
 package com.xyecoc.mail.service
 
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.google.firebase.messaging.FirebaseMessagingService
@@ -14,40 +12,54 @@ import com.xyecoc.mail.MainActivity
 import com.xyecoc.mail.XyecocApp
 import com.xyecoc.mail.receiver.NotificationActionReceiver
 import com.xyecoc.mail.util.FirebaseUserHelper
+import com.xyecoc.mail.util.NotificationHelper
+import com.xyecoc.mail.worker.MailSyncWorker
 
 class XyecocFirebaseMessagingService : FirebaseMessagingService() {
 
     companion object {
         private const val TAG = "XyecocFCM"
-        const val CHANNEL_ID = "xyecoc_mail_channel"
-        const val CHANNEL_NAME = "Новые письма и уведомления"
+        const val CHANNEL_ID = NotificationHelper.CHANNEL_ID
+
+        internal fun isMailSync(data: Map<String, String>, hasNotification: Boolean): Boolean {
+            if (data["action"] in setOf("sync", "new_mail", "mail_sync")) return true
+            return !hasNotification && ("mail_id" in data || "mailId" in data) &&
+                listOf("title", "body", "message").all { data[it].isNullOrBlank() }
+        }
     }
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-        Log.d(TAG, "New FCM Token received: $token")
+        Log.d(TAG, "New FCM token received (length=${token.length})")
         FirebaseUserHelper.updateToken(token)
+    }
+
+    override fun onDeletedMessages() {
+        val prefs = XyecocApp.instance.securePrefs
+        if (prefs.getNotificationsEnabled() && !prefs.getToken().isNullOrBlank()) {
+            MailSyncWorker.enqueueCheck(applicationContext)
+        }
     }
 
     override fun onMessageReceived(remoteMessage: RemoteMessage) {
         super.onMessageReceived(remoteMessage)
-        Log.d(TAG, "FCM Message received from: ${remoteMessage.from}, data: ${remoteMessage.data}")
+        Log.d(TAG, "FCM message received")
 
         // Проверяем отключены ли уведомления пользователем в настройках
         val prefs = XyecocApp.instance.securePrefs
-        val notificationsEnabled = prefs.getNotificationsEnabled()
-        val isForced = remoteMessage.data["force"]?.toBoolean() ?: false
-        if (!notificationsEnabled && !isForced) {
+        if (!prefs.getNotificationsEnabled() || prefs.getToken().isNullOrBlank()) {
             Log.d(TAG, "Notifications disabled by user, skipping FCM display")
             return
         }
 
-        // Если пришла команда синхронизации
-        if (remoteMessage.data["action"] == "sync") {
-            try {
-                com.xyecoc.mail.MainActivity.syncPeriodicWork(applicationContext)
-            } catch (_: Exception) {}
+        if (isMailSync(remoteMessage.data, remoteMessage.notification != null)) {
+            MailSyncWorker.enqueueCheck(
+                applicationContext,
+                highPriority = remoteMessage.priority == RemoteMessage.PRIORITY_HIGH,
+            )
+            return
         }
+        if (!NotificationHelper.canNotify(this)) return
 
         val rawTitle = remoteMessage.notification?.title
             ?: remoteMessage.data["title"]
@@ -75,19 +87,6 @@ class XyecocFirebaseMessagingService : FirebaseMessagingService() {
 
     private fun showNotification(title: String, body: String, mailId: Long?) {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                CHANNEL_NAME,
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "Уведомления о новых письмах и системных событиях Xyecoc"
-                enableLights(true)
-                enableVibration(true)
-            }
-            manager.createNotificationChannel(channel)
-        }
 
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP

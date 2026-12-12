@@ -1,5 +1,8 @@
 package com.xyecoc.mail
 
+import android.content.Context
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import androidx.activity.ComponentActivity
@@ -7,21 +10,32 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.xyecoc.mail.service.MailForegroundService
 import com.xyecoc.mail.ui.components.LocalPermissionAccess
 import com.xyecoc.mail.ui.components.PermissionAccess
 import com.xyecoc.mail.ui.components.PermissionUtils
+import com.xyecoc.mail.ui.components.RequiredPermissionsDialog
 import com.xyecoc.mail.ui.navigation.AppNavGraph
 import com.xyecoc.mail.ui.theme.XyecocMailTheme
+import com.xyecoc.mail.util.ExternalLinks
+import com.xyecoc.mail.util.MailAlarmScheduler
+import com.xyecoc.mail.util.MailIntentHandler
 import com.xyecoc.mail.util.RemoteConfigManager
 import com.xyecoc.mail.worker.MailSyncWorker
 import java.util.concurrent.TimeUnit
@@ -30,24 +44,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        }
 
         // Обработка входящих интентов (mailto://, "Отправить с помощью", клики по уведомлениям)
-        com.xyecoc.mail.util.MailIntentHandler.handleIntent(intent, this)
-
-        // Stop legacy Foreground Service if it was previously running
-        try {
-            val serviceIntent =
-                android.content.Intent(
-                    this,
-                    com.xyecoc.mail.service.MailForegroundService::class.java,
-                )
-            stopService(serviceIntent)
-        } catch (_: Exception) {}
-
-        // Запуск фонового опроса почты через WorkManager (уведомления без сервера)
-        // Интервал берётся из Remote Config (по умолчанию 5 минут)
-        scheduleMailPolling()
+        if (savedInstanceState == null) MailIntentHandler.handleIntent(intent, this)
 
         enableEdgeToEdge()
         setContent {
@@ -55,11 +57,9 @@ class MainActivity : ComponentActivity() {
                 mutableStateOf(PermissionUtils.hasRequiredPermissions(this))
             }
             var permissionRequest by rememberSaveable { mutableIntStateOf(0) }
-            val configTick by RemoteConfigManager.configUpdates.collectAsState()
-            val themeMode by
-                XyecocApp.instance.securePrefs.themeModeFlow.collectAsState(initial = "system")
-            val forceTheme =
-                androidx.compose.runtime.remember(configTick) { RemoteConfigManager.forceTheme }
+            val configTick by RemoteConfigManager.configUpdates.collectAsStateWithLifecycle()
+            val themeMode by XyecocApp.instance.securePrefs.themeModeFlow.collectAsStateWithLifecycle()
+            val forceTheme = remember(configTick) { RemoteConfigManager.forceTheme }
             val effectiveTheme = if (forceTheme.isNotBlank()) forceTheme else themeMode
             val darkTheme =
                 when (effectiveTheme) {
@@ -69,56 +69,52 @@ class MainActivity : ComponentActivity() {
                     else -> isSystemInDarkTheme()
                 }
             val isOled = effectiveTheme == "oled"
-            androidx.compose.runtime.SideEffect {
-                androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
-                    .apply {
-                        isAppearanceLightStatusBars = !darkTheme
-                        isAppearanceLightNavigationBars = !darkTheme
-                    }
+            SideEffect {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !darkTheme
+                    isAppearanceLightNavigationBars = !darkTheme
+                }
             }
 
-            val isUpdateRequired = RemoteConfigManager.isUpdateRequired(BuildConfig.VERSION_CODE)
+            val isUpdateRequired =
+                remember(configTick) {
+                    RemoteConfigManager.isUpdateRequired(BuildConfig.VERSION_CODE)
+                }
+            val permissionAccess =
+                remember(permissionsGranted) {
+                    PermissionAccess(permissionsGranted) { permissionRequest++ }
+                }
 
             XyecocMailTheme(darkTheme = darkTheme, isOled = isOled) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    CompositionLocalProvider(
-                        LocalPermissionAccess provides
-                            PermissionAccess(
-                                permissionsGranted,
-                                { permissionRequest++ },
-                            ),
-                    ) {
+                    CompositionLocalProvider(LocalPermissionAccess provides permissionAccess) {
                         AppNavGraph()
                     }
                     key(permissionRequest) {
-                        com.xyecoc.mail.ui.components.RequiredPermissionsDialog(
+                        RequiredPermissionsDialog(
                             onPermissionsChanged = { permissionsGranted = it },
                         )
                     }
 
                     if (isUpdateRequired) {
-                        val context = androidx.compose.ui.platform.LocalContext.current
-                        androidx.compose.material3.AlertDialog(
+                        val context = LocalContext.current
+                        AlertDialog(
                             onDismissRequest = {},
-                            title = { androidx.compose.material3.Text("Требуется обновление") },
-                            text = {
-                                androidx.compose.material3.Text(
-                                    RemoteConfigManager.updateRequiredMessage,
-                                )
-                            },
+                            title = { Text("Требуется обновление") },
+                            text = { Text(RemoteConfigManager.updateRequiredMessage) },
                             confirmButton = {
-                                androidx.compose.material3.Button(
+                                Button(
                                     onClick = {
-                                        com.xyecoc.mail.util.ExternalLinks.open(
+                                        ExternalLinks.open(
                                             context,
                                             RemoteConfigManager.updateUrl,
                                         )
                                     },
                                 ) {
-                                    androidx.compose.material3.Text("Обновить")
+                                    Text("Обновить")
                                 }
                             },
                         )
@@ -128,66 +124,53 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onNewIntent(intent: android.content.Intent) {
+    override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        com.xyecoc.mail.util.MailIntentHandler.handleIntent(intent, this)
-    }
-
-    override fun onStop() {
-        super.onStop()
-        if (RemoteConfigManager.pushPollEnabled) {
-            com.xyecoc.mail.util.MailAlarmScheduler.scheduleNextAlarm(this)
-        } else {
-            com.xyecoc.mail.util.MailAlarmScheduler.cancelAlarm(this)
-        }
-    }
-
-    private fun scheduleMailPolling() {
-        syncPeriodicWork(this)
+        MailIntentHandler.handleIntent(intent, this)
     }
 
     companion object {
-        fun syncPeriodicWork(context: android.content.Context) {
-            val prefs = com.xyecoc.mail.XyecocApp.instance.securePrefs
+        fun syncPeriodicWork(context: Context) {
+            val prefs = XyecocApp.instance.securePrefs
             val isEnabled = prefs.getNotificationsEnabled()
-            val isRemoteEnabled = com.xyecoc.mail.util.RemoteConfigManager.pushPollEnabled
+            val isRemoteEnabled = RemoteConfigManager.pushPollEnabled
 
-            if (!isEnabled || !isRemoteEnabled) {
-                androidx.work.WorkManager.getInstance(context).cancelUniqueWork("mail_poll")
-                com.xyecoc.mail.util.MailAlarmScheduler.cancelAlarm(context)
-                com.xyecoc.mail.service.MailForegroundService.stop(context)
+            if (!isEnabled || !isRemoteEnabled || prefs.getToken().isNullOrBlank()) {
+                WorkManager.getInstance(context).cancelUniqueWork("mail_poll")
+                WorkManager.getInstance(context).cancelUniqueWork(MailSyncWorker.CHECK_NOW)
+                MailAlarmScheduler.cancelAlarm(context)
+                MailForegroundService.stop(context)
                 return
             }
 
             // Убеждаемся, что постоянная фоновая служба остановлена и не показывает уведомление
-            com.xyecoc.mail.service.MailForegroundService.stop(context)
+            MailForegroundService.stop(context)
 
-            // Быстрая проверка почты через AlarmManager (1-15 мин, в обход 15-минутного лимита
-            // WorkManager)
-            com.xyecoc.mail.util.MailAlarmScheduler.scheduleNextAlarm(context)
+            // Android can defer the selected interval in idle mode.
+            MailAlarmScheduler.scheduleNextAlarm(context)
 
             val userInterval = prefs.getPollInterval()
             val intervalMinutes = userInterval.coerceAtLeast(15) // WorkManager минимум 15 минут
 
             val constraints =
-                androidx.work.Constraints.Builder()
-                    .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
                     .build()
 
             val request =
-                androidx.work
-                    .PeriodicWorkRequestBuilder<com.xyecoc.mail.worker.MailSyncWorker>(
-                        intervalMinutes,
-                        java.util.concurrent.TimeUnit.MINUTES,
-                    )
+                PeriodicWorkRequestBuilder<MailSyncWorker>(
+                    intervalMinutes,
+                    TimeUnit.MINUTES,
+                )
                     .setConstraints(constraints)
+                    .setInitialDelay(intervalMinutes, TimeUnit.MINUTES)
                     .build()
 
-            androidx.work.WorkManager.getInstance(context)
+            WorkManager.getInstance(context)
                 .enqueueUniquePeriodicWork(
                     "mail_poll",
-                    androidx.work.ExistingPeriodicWorkPolicy.UPDATE,
+                    ExistingPeriodicWorkPolicy.UPDATE,
                     request,
                 )
         }

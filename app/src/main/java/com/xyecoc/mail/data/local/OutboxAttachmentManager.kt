@@ -17,7 +17,12 @@ class OutboxAttachmentManager(private val context: Context) {
 
     suspend fun persistAttachments(attachments: List<Attachment>): List<OutboxAttachmentMeta> = withContext(Dispatchers.IO) {
         attachments.map { attach ->
-            val uniqueName = "${UUID.randomUUID()}_${attach.fileName}"
+            val safeName = attach.fileName
+                .substringAfterLast('/')
+                .substringAfterLast('\\')
+                .replace("..", "_")
+                .ifBlank { "attachment" }
+            val uniqueName = "${UUID.randomUUID()}_$safeName"
             val targetFile = File(outboxDir, uniqueName)
             if (!attach.content.isNullOrBlank()) {
                 val bytes = Base64.decode(attach.content, Base64.DEFAULT)

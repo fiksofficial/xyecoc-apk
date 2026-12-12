@@ -5,12 +5,16 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Reply
@@ -22,7 +26,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -30,9 +35,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xyecoc.mail.XyecocApp
+import com.xyecoc.mail.data.api.ApiService
 import com.xyecoc.mail.ui.components.*
 import com.xyecoc.mail.ui.viewmodel.ReaderViewModel
 import com.xyecoc.mail.util.*
+import kotlinx.coroutines.flow.collectLatest
 
 @Composable
 fun ReaderScreen(
@@ -47,12 +54,24 @@ fun ReaderScreen(
     val error by viewModel.loadError.collectAsStateWithLifecycle()
     val folders by viewModel.folders.collectAsStateWithLifecycle()
     val tags by viewModel.tags.collectAsStateWithLifecycle()
+    val mailTag by remember(viewModel, mailId) { viewModel.observeTag(mailId) }
+        .collectAsStateWithLifecycle(initialValue = null)
+    val actionRunning by viewModel.actionRunning.collectAsStateWithLifecycle()
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(viewModel) {
+        viewModel.actionMessages.collectLatest { snackbar.showSnackbar(it) }
+    }
     val mail = details?.takeIf { it.id == mailId }
     var menu by remember { mutableStateOf(false) }
     var moveDialog by remember { mutableStateOf(false) }
     var tagDialog by remember { mutableStateOf(false) }
     var deleteDialog by remember { mutableStateOf(false) }
     var expandedSubject by rememberSaveable(mailId) { mutableStateOf(false) }
+    var plainText by rememberSaveable(mailId) { mutableStateOf(false) }
+    val windowHeight = currentWindowSize().height
+    val compact = windowHeight < 480.dp
+    val clipboard = LocalClipboardManager.current
+    val senderAddress = remember(mail) { mail?.let(MailPresentation::replyAddress).orEmpty() }
     val context = LocalContext.current
     LaunchedEffect(mailId) { viewModel.loadMail(mailId) }
     val reply = {
@@ -71,8 +90,12 @@ fun ReaderScreen(
         }
     }
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             AppBackBar("Письмо", onNavigateBack) {
+                if (compact) IconButton(reply, enabled = mail != null) {
+                    Icon(Icons.AutoMirrored.Filled.Reply, "Ответить")
+                }
                 IconButton({ viewModel.markImportant() }, enabled = mail != null) {
                     Icon(
                         if (mail?.important == true) Icons.Default.Star
@@ -83,10 +106,30 @@ fun ReaderScreen(
                             else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                IconButton({ menu = true }, enabled = mail != null) {
+                if (actionRunning) Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                } else IconButton({ menu = true }, enabled = mail != null) {
                     Icon(Icons.Default.MoreHoriz, "Действия с письмом")
                 }
                 DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem(
+                        text = { Text(if (plainText) "Показать оформление" else "Только текст") },
+                        onClick = {
+                            menu = false
+                            plainText = !plainText
+                        },
+                        leadingIcon = { Icon(Icons.Default.Article, null) },
+                    )
+                    if (senderAddress.isNotBlank()) DropdownMenuItem(
+                        text = { Text("Скопировать адрес отправителя") },
+                        onClick = {
+                            menu = false
+                            clipboard.setText(AnnotatedString(senderAddress))
+                            if (android.os.Build.VERSION.SDK_INT < 33)
+                                Toast.makeText(context, "Адрес скопирован", Toast.LENGTH_SHORT).show()
+                        },
+                        leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
+                    )
                     DropdownMenuItem(
                         text = { Text("В другую папку") },
                         onClick = {
@@ -104,7 +147,7 @@ fun ReaderScreen(
                         leadingIcon = { Icon(Icons.Default.Label, null) },
                     )
                     DropdownMenuItem(
-                        text = { Text("Заблокировать отправителя") },
+                        text = { Text("Заблокировать нарушителя") },
                         onClick = {
                             menu = false
                             viewModel.blockSender()
@@ -131,7 +174,7 @@ fun ReaderScreen(
             }
         },
         bottomBar = {
-            if (mail != null)
+            if (mail != null && !compact)
                 Surface(color = MaterialTheme.colorScheme.background) {
                     Row(
                         Modifier.fillMaxWidth()
@@ -153,7 +196,7 @@ fun ReaderScreen(
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Reply, null)
                             Spacer(Modifier.width(10.dp))
-                            Text("Ответить на письмо")
+                            Text("Ответить")
                         }
                     }
                 }
@@ -167,60 +210,72 @@ fun ReaderScreen(
                     error.orEmpty(),
                     "Попробовать снова",
                     { viewModel.loadMail(mailId) },
-                    Modifier.fillMaxSize().padding(padding),
+                    Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()),
                 )
             else
                 Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
                 }
         } else {
+            val displaySubject = remember(mail) { mail.getDisplaySubject() }
+            val displayName = remember(mail) { mail.getDisplayName() }
+            val cleanTo = remember(mail.to) { CloudflareUtils.cleanText(mail.to) }
+            val formattedDate = remember(mail.createdAt) { DateUtils.formatDate(mail.createdAt) }
             Column(Modifier.fillMaxSize().padding(padding)) {
                 Column(
                     Modifier.fillMaxWidth()
-                        .heightIn(max = LocalConfiguration.current.screenHeightDp.dp * 0.36f)
+                        .heightIn(max = windowHeight * 0.36f)
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 24.dp)
-                        .padding(top = 8.dp, bottom = 24.dp),
+                        .clickable(
+                            onClickLabel = if (expandedSubject) "Свернуть сведения" else "Показать сведения",
+                        ) { expandedSubject = !expandedSubject }
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    SectionLabel("Переписка")
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        mail.getDisplaySubject(),
-                        Modifier.clickable { expandedSubject = !expandedSubject },
-                        style = MaterialTheme.typography.headlineLarge,
-                        maxLines = if (expandedSubject) Int.MAX_VALUE else 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(20.dp))
-                    Row(verticalAlignment = Alignment.Top) {
-                        MailAvatar(mail.getDisplayName(), CloudflareUtils.cleanText(mail.fromEmail))
-                        Spacer(Modifier.width(14.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            displaySubject,
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = if (expandedSubject) Int.MAX_VALUE else if (compact) 1 else 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Icon(
+                            if (expandedSubject) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    mailTag?.let { MailTagBadge(it.name, it.color) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (!compact) {
+                            MailAvatar(displayName, senderAddress, 36.dp)
+                            Spacer(Modifier.width(10.dp))
+                        }
                         Column(Modifier.weight(1f)) {
                             Text(
-                                mail.getDisplayName(),
+                                displayName,
                                 style = MaterialTheme.typography.titleSmall,
-                                maxLines = 2,
+                                maxLines = if (expandedSubject) Int.MAX_VALUE else 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Text(
-                                CloudflareUtils.cleanText(mail.fromEmail),
+                            if (expandedSubject || !compact) Text(
+                                formattedDate,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
+                        }
+                        if (plainText) TextButton({ plainText = false }) { Text("Оригинал") }
+                    }
+                    if (expandedSubject) {
+                        SelectionContainer {
                             Text(
-                                "Кому: ${CloudflareUtils.cleanText(mail.to)}",
-                                style = MaterialTheme.typography.bodySmall,
+                                listOfNotNull(
+                                    senderAddress.takeIf { it.isNotBlank() }?.let { "От: $it" },
+                                    cleanTo.takeIf { it.isNotBlank() }?.let { "Кому: $it" },
+                                ).joinToString("\n"),
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                DateUtils.formatDate(mail.createdAt),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(top = 6.dp),
                             )
                         }
                     }
@@ -232,7 +287,16 @@ fun ReaderScreen(
                 ) {
                     Column {
                         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        MailBody(html, Modifier.weight(1f).fillMaxWidth())
+                        if (plainText) {
+                            val text = remember(html) { CloudflareUtils.htmlToPlainText(html) }
+                            SelectionContainer(Modifier.weight(1f).fillMaxWidth()) {
+                                Text(
+                                    text.ifBlank { if (loading) "" else "В письме нет текста" },
+                                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                            }
+                        } else MailBody(html, Modifier.weight(1f).fillMaxWidth())
                     }
                 }
                 val attachments = remember(mail.attachments) { mail.getValidAttachments() }
@@ -245,6 +309,7 @@ fun ReaderScreen(
                             _,
                             attachment ->
                             InputChip(
+                                modifier = Modifier.widthIn(max = 280.dp),
                                 selected = false,
                                 onClick = {
                                     val token = XyecocApp.instance.securePrefs.getToken().orEmpty()
@@ -255,10 +320,7 @@ fun ReaderScreen(
                                                 .substringBefore('T')
                                                 .substringBefore(' ')
                                         val url =
-                                            com.xyecoc.mail.data.api
-                                                .ApiService()
-                                                .cdnUrl
-                                                .trimEnd('/') +
+                                            ApiService.DEFAULT_CDN_URL +
                                                 "/data/attachments/mails/${Uri.encode(date)}/${Uri.encode("${attachment.id}.${attachment.extension}")}?token=${Uri.encode(token)}"
                                         if (!ExternalLinks.open(context, url))
                                             Toast.makeText(
@@ -283,6 +345,7 @@ fun ReaderScreen(
                                                 AttachmentUtils.formatSize(attachment)
                                             },
                                         maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 },
                                 leadingIcon = {
@@ -312,50 +375,84 @@ fun ReaderScreen(
             },
             dismissButton = { TextButton({ deleteDialog = false }) { Text("Оставить") } },
         )
-    if (moveDialog)
-        AlertDialog(
-            onDismissRequest = { moveDialog = false },
-            title = { Text("Выберите папку") },
-            text = {
-                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                    if (folders.isEmpty()) Text("Сначала создайте папку в настройках.")
-                    folders.forEach { folder ->
-                        TextButton(
-                            {
-                                viewModel.moveToFolder(folder.id)
-                                moveDialog = false
-                            },
-                            Modifier.fillMaxWidth(),
+    if (moveDialog) DestinationSheet(
+        title = "В другую папку",
+        emptyText = "Создайте папку в настройках, чтобы переместить сюда письмо.",
+        entries = folders.map { Destination(it.id, it.name) },
+        onDismiss = { moveDialog = false },
+        onSelect = viewModel::moveToFolder,
+    )
+    if (tagDialog) DestinationSheet(
+        title = "Добавить тег",
+        emptyText = "Создайте тег в разделе «Папки и теги» в настройках.",
+        entries = tags.map { Destination(it.id, it.name, it.color) },
+        onDismiss = { tagDialog = false },
+        onSelect = viewModel::moveToTag,
+    )
+}
+
+private data class Destination(val id: Long, val name: String, val tagColor: String? = null)
+
+@Composable
+private fun DestinationSheet(
+    title: String,
+    emptyText: String,
+    entries: List<Destination>,
+    onDismiss: () -> Unit,
+    onSelect: (Long) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.surface,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                IconButton(onDismiss) { Icon(Icons.Default.Close, "Закрыть") }
+            }
+            if (entries.isEmpty()) MessageStrip(emptyText)
+            else LazyColumn(
+                Modifier.heightIn(max = currentWindowSize().height * 0.60f),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items(entries, key = { it.id }) { item ->
+                    val accent = tagTint(item.tagColor, colors.primary)
+                    Surface(
+                        onClick = {
+                            onDismiss()
+                            onSelect(item.id)
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.surfaceContainerLow,
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text(folder.name)
+                            Box(
+                                Modifier.size(40.dp).background(accent.copy(alpha = 0.12f), RoundedCornerShape(12.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (item.tagColor == null) Icon(Icons.Default.Folder, null, tint = accent)
+                                else TagMarker(item.tagColor, 20.dp)
+                            }
+                            Text(
+                                item.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            )
+                            Icon(Icons.Default.ChevronRight, null, tint = colors.onSurfaceVariant)
                         }
                     }
                 }
-            },
-            confirmButton = { TextButton({ moveDialog = false }) { Text("Закрыть") } },
-        )
-    if (tagDialog)
-        AlertDialog(
-            onDismissRequest = { tagDialog = false },
-            title = { Text("Выберите тег") },
-            text = {
-                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                    if (tags.isEmpty()) Text("Сначала создайте тег в настройках.")
-                    tags.forEach { tag ->
-                        TextButton(
-                            {
-                                viewModel.moveToTag(tag.id)
-                                tagDialog = false
-                            },
-                            Modifier.fillMaxWidth(),
-                        ) {
-                            Text(tag.name)
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton({ tagDialog = false }) { Text("Закрыть") } },
-        )
+            }
+        }
+    }
 }
 
 @Composable
@@ -367,7 +464,7 @@ private fun MailBody(html: String, modifier: Modifier = Modifier) {
     val document =
         remember(html, foreground, background, link) {
             fun css(color: Int) = "#%06X".format(color and 0xFFFFFF)
-            """<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{font-family:sans-serif;font-size:16px;line-height:1.7;margin:22px;color:${css(foreground)};background:${css(background)};overflow-wrap:anywhere}img,video{max-width:100%!important;height:auto!important}table{max-width:100%!important}a{color:${css(link)}}blockquote{margin:16px 0;padding-left:16px;border-left:3px solid ${css(link)}}</style></head><body>${CloudflareUtils.cleanHtml(html)}</body></html>"""
+            """<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{font-family:sans-serif;font-size:16px;line-height:1.7;margin:16px;color:${css(foreground)};background:${css(background)};word-wrap:break-word;overflow-wrap:anywhere}img,video{max-width:100%!important;height:auto!important}table{max-width:100%!important}a{color:${css(link)}}blockquote{margin:16px 0;padding-left:16px;border-left:3px solid ${css(link)}}</style></head><body>${CloudflareUtils.cleanHtml(html)}</body></html>"""
         }
     val context = LocalContext.current
     AndroidView(

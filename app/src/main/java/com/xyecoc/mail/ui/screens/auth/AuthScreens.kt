@@ -16,12 +16,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.xyecoc.mail.R
 import com.xyecoc.mail.ui.components.*
 import com.xyecoc.mail.ui.viewmodel.*
 import com.xyecoc.mail.util.ExternalLinks
@@ -33,56 +32,58 @@ private fun AuthLayout(
     onBack: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val window = currentWindowSize()
+    val narrow = window.width < 380.dp
+    val compact = window.height < 540.dp
     Scaffold(
+        modifier = Modifier.imePadding(),
         topBar = {
-            Row(
+            if (onBack != null) Row(
                 Modifier.fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (onBack != null)
-                    IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
-                else Spacer(Modifier.width(8.dp))
+                IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
                 BrandMark()
             }
         },
     ) { padding ->
         Box(
-            Modifier.fillMaxSize().padding(padding).imePadding(),
-            contentAlignment = Alignment.TopCenter,
+            Modifier.fillMaxSize().padding(padding),
+            contentAlignment = if (onBack == null) Alignment.Center else Alignment.TopCenter,
         ) {
             Column(
-                Modifier.widthIn(max = 520.dp)
+                Modifier.widthIn(max = 480.dp)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(24.dp),
+                    .padding(horizontal = if (narrow) 12.dp else 20.dp, vertical = 16.dp),
+                horizontalAlignment = if (onBack == null) Alignment.CenterHorizontally else Alignment.Start,
             ) {
-                Text(
-                    stringResource(R.string.brand_tagline),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(Modifier.height(20.dp))
-                Text(title, style = MaterialTheme.typography.displaySmall)
-                Spacer(Modifier.height(12.dp))
+                if (onBack == null) {
+                    BrandMark()
+                    Spacer(Modifier.height(if (compact) 12.dp else 24.dp))
+                }
+                Text(title, style = if (narrow || compact) MaterialTheme.typography.headlineMedium
+                    else MaterialTheme.typography.headlineLarge)
+                Spacer(Modifier.height(6.dp))
                 Text(
                     description,
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = if (onBack == null) TextAlign.Center else TextAlign.Start,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(Modifier.height(32.dp))
+                Spacer(Modifier.height(20.dp))
                 Surface(
                     shape = RoundedCornerShape(28.dp),
                     color = MaterialTheme.colorScheme.surface,
                 ) {
                     Column(
-                        Modifier.fillMaxWidth().padding(24.dp),
+                        Modifier.fillMaxWidth().padding(if (narrow) 14.dp else 20.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                         content = content,
                     )
                 }
-                Spacer(Modifier.height(24.dp))
             }
         }
     }
@@ -199,8 +200,7 @@ fun LoginScreen(
             else -> Unit
         }
     }
-    AuthLayout("Ваша почта.\nВаш ритм.", "Войдите, чтобы читать, отвечать и оставаться на связи.") {
-        Text("С возвращением", style = MaterialTheme.typography.titleLarge)
+    AuthLayout("Вход в почту", "Введите логин или полный адрес электронной почты.") {
         PermissionNotice()
         AuthField(
             email,
@@ -272,7 +272,7 @@ fun RegisterScreen(
             onRegisterSuccess()
         }
     }
-    AuthLayout("Начните\nс чистого ящика.", "Создайте свой адрес в Xyecoc Mail.", onNavigateBack) {
+    AuthLayout("Новый ящик", "Создайте свой адрес в Xyecoc Mail.", onNavigateBack) {
         PermissionNotice()
         AuthField(
             username,
@@ -323,7 +323,7 @@ fun RegisterScreen(
                 repeat.isNotBlank(),
             register,
         )
-        TextButton({ ExternalLinks.open(context, "https://t.me/m/cvuQusUtYzZk") }) {
+        TextButton({ ExternalLinks.openSupport(context) }) {
             Text("Нужен короткий адрес? Свяжитесь с нами")
         }
     }
@@ -350,11 +350,10 @@ fun TwoFactorScreen(
         }
     }
     AuthLayout(
-        "Ещё один\nшаг — и вы дома.",
+        "Подтверждение входа",
         "Введите код из приложения-аутентификатора для $email.",
         onNavigateBack,
     ) {
-        SectionLabel("Подтверждение входа")
         PermissionNotice()
         OutlinedTextField(
             code,

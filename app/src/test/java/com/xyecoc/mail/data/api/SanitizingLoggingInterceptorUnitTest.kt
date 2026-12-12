@@ -89,4 +89,32 @@ class SanitizingLoggingInterceptorUnitTest {
         assertFalse(lines.joinToString().contains("secret-refresh"))
         assertFalse(lines.joinToString().contains("secret-password"))
     }
+
+    @Test
+    fun interceptorRedactsCdnPathTokensFromRequestAndResponseLogs() {
+        val lines = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(SanitizingLoggingInterceptor(isDebug = true, logger = lines::add))
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("<div>ok</div>".toResponseBody())
+                    .build()
+            }
+            .build()
+
+        client.newCall(
+            Request.Builder()
+                .url("https://cdn.xyecoc.com/mail/secret-jwt-token/98765")
+                .get()
+                .build()
+        ).execute().use { }
+
+        val logged = lines.joinToString("\n")
+        assertFalse("CDN JWT token must not leak in debug logs", logged.contains("secret-jwt-token"))
+        assertTrue("CDN URL path must be redacted in debug logs", logged.contains("/mail/[REDACTED]/98765"))
+    }
 }

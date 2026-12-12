@@ -1,7 +1,5 @@
 package com.xyecoc.mail.ui.components
 
-import android.content.Intent
-import android.net.Uri
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
@@ -23,6 +21,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -34,6 +35,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import com.xyecoc.mail.util.ExternalLinks
 import com.xyecoc.mail.util.RemoteConfigManager
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -65,13 +67,8 @@ fun PromoBanner(
     }
 
     val onBannerClick: () -> Unit = {
-        if (clickUrl.isNotBlank()) {
-            try {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(clickUrl))
-                context.startActivity(intent)
-            } catch (e: Exception) {
-                Log.e("PromoBanner", "Failed to open URL: $clickUrl", e)
-            }
+        if (clickUrl.isNotBlank() && !ExternalLinks.open(context, clickUrl)) {
+            Log.e("PromoBanner", "Failed to open URL: $clickUrl")
         }
     }
 
@@ -95,7 +92,7 @@ fun PromoBanner(
                     }
                     var isBuffering by remember { mutableStateOf(true) }
 
-                    val exoPlayer = remember(mediaUrl, configTick) {
+                    val exoPlayer = remember(mediaUrl) {
                         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
                             .setAllowCrossProtocolRedirects(true)
                             .setConnectTimeoutMs(15000)
@@ -131,17 +128,17 @@ fun PromoBanner(
                             }
                     }
 
-                    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+                    val lifecycleOwner = LocalLifecycleOwner.current
 
                     DisposableEffect(lifecycleOwner, exoPlayer) {
-                        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                        val observer = LifecycleEventObserver { _, event ->
                             when (event) {
-                                androidx.lifecycle.Lifecycle.Event.ON_PAUSE,
-                                androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                                Lifecycle.Event.ON_PAUSE,
+                                Lifecycle.Event.ON_STOP -> {
                                     exoPlayer.pause()
                                     exoPlayer.volume = 0f
                                 }
-                                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                                Lifecycle.Event.ON_RESUME -> {
                                     exoPlayer.volume = if (isMuted) 0f else 1f
                                     exoPlayer.play()
                                 }

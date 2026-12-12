@@ -1,14 +1,18 @@
 package com.xyecoc.mail.ui.viewmodel
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.xyecoc.mail.XyecocApp
+import com.xyecoc.mail.data.api.ApiService
 import com.xyecoc.mail.data.local.AppDatabase
 import com.xyecoc.mail.data.model.*
 import com.xyecoc.mail.data.repository.*
+import com.xyecoc.mail.util.MailIntentHandler
+import com.xyecoc.mail.util.RemoteConfigManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.isActive
@@ -32,105 +36,122 @@ class AuthViewModel(
         _uiState.value = AuthUiState.Loading
         val fullEmail = if (!email.contains("@")) "$email@xyecoc.com" else email
         viewModelScope.launch {
-            _uiState.value = AuthUiState.Loading
-            val resp = authRepo.login(fullEmail, pass)
-            when (resp.status) {
-                1 -> _uiState.value = AuthUiState.Success
-                2 -> _uiState.value = AuthUiState.Requires2FA(fullEmail, pass)
-                else -> {
-                    if (resp.isSuccess() && !resp.extractToken().isNullOrBlank()) {
-                        _uiState.value = AuthUiState.Success
-                    } else {
-                        _uiState.value =
-                            AuthUiState.Error(
-                                com.xyecoc.mail.data.api.ApiService.translateError(
-                                    resp.message,
-                                    "Ошибка входа",
-                                ),
-                            )
+            try {
+                val resp = authRepo.login(fullEmail, pass)
+                when (resp.status) {
+                    1 -> _uiState.value = AuthUiState.Success
+                    2 -> _uiState.value = AuthUiState.Requires2FA(fullEmail, pass)
+                    else -> {
+                        if (resp.isSuccess() && !resp.extractToken().isNullOrBlank()) {
+                            _uiState.value = AuthUiState.Success
+                        } else {
+                            _uiState.value =
+                                AuthUiState.Error(
+                                    ApiService.translateError(resp.message, "Ошибка входа"),
+                                )
+                        }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.value = AuthUiState.Error(e.localizedMessage ?: "Ошибка входа")
             }
         }
     }
 
     fun register(email: String, pass: String) {
+        if (_uiState.value is AuthUiState.Loading) return
+        _uiState.value = AuthUiState.Loading
         val localPart = email.substringBefore("@").trim()
         val fullEmail = "$localPart@xyecoc.com"
         viewModelScope.launch {
-            _uiState.value = AuthUiState.Loading
-            val checkResp = authRepo.checkMailbox(localPart)
-            if (!checkResp.isSuccess()) {
-                _uiState.value =
-                    AuthUiState.Error(
-                        com.xyecoc.mail.data.api.ApiService.translateError(
-                            checkResp.message ?: checkResp.error,
-                            "Имя ящика недоступно (мин. 10 символов)",
-                        ),
-                    )
-                return@launch
-            }
-            val regResp = authRepo.register(localPart, pass)
-            if (regResp.isSuccess()) {
-                _uiState.value = AuthUiState.Idle
-                login(fullEmail, pass)
-            } else {
-                _uiState.value =
-                    AuthUiState.Error(
-                        com.xyecoc.mail.data.api.ApiService.translateError(
-                            regResp.message ?: regResp.error,
-                            "Ошибка регистрации",
-                        ),
-                    )
+            try {
+                val checkResp = authRepo.checkMailbox(localPart)
+                if (!checkResp.isSuccess()) {
+                    _uiState.value =
+                        AuthUiState.Error(
+                            ApiService.translateError(
+                                checkResp.message ?: checkResp.error,
+                                "Имя ящика недоступно (мин. 10 символов)",
+                            ),
+                        )
+                    return@launch
+                }
+                val regResp = authRepo.register(localPart, pass)
+                if (regResp.isSuccess()) {
+                    _uiState.value = AuthUiState.Idle
+                    login(fullEmail, pass)
+                } else {
+                    _uiState.value =
+                        AuthUiState.Error(
+                            ApiService.translateError(
+                                regResp.message ?: regResp.error,
+                                "Ошибка регистрации",
+                            ),
+                        )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.value = AuthUiState.Error(e.localizedMessage ?: "Ошибка регистрации")
             }
         }
     }
 
     fun verify2fa(email: String, pass: String, code: String) {
+        if (_uiState.value is AuthUiState.Loading) return
+        _uiState.value = AuthUiState.Loading
         viewModelScope.launch {
-            _uiState.value = AuthUiState.Loading
-            val resp = authRepo.verify2fa(email, pass, code)
-            if (resp.isSuccess()) {
-                val loginResponse = authRepo.login(email, pass)
-                _uiState.value =
-                    if (
-                        loginResponse.isSuccess() && !loginResponse.extractToken().isNullOrBlank()
-                    ) {
-                        AuthUiState.Success
-                    } else {
+            try {
+                val resp = authRepo.verify2fa(email, pass, code)
+                if (resp.isSuccess()) {
+                    val loginResponse = authRepo.login(email, pass)
+                    _uiState.value =
+                        if (
+                            loginResponse.isSuccess() && !loginResponse.extractToken().isNullOrBlank()
+                        ) {
+                            AuthUiState.Success
+                        } else {
+                            AuthUiState.Error(
+                                ApiService.translateError(
+                                    loginResponse.message,
+                                    "Не удалось завершить вход",
+                                ),
+                            )
+                        }
+                } else {
+                    _uiState.value =
                         AuthUiState.Error(
-                            com.xyecoc.mail.data.api.ApiService.translateError(
-                                loginResponse.message,
-                                "Не удалось завершить вход",
-                            ),
+                            ApiService.translateError(resp.message, "Неверный код 2FA"),
                         )
-                    }
-            } else {
-                _uiState.value =
-                    AuthUiState.Error(
-                        com.xyecoc.mail.data.api.ApiService.translateError(
-                            resp.message,
-                            "Неверный код 2FA",
-                        ),
-                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.value = AuthUiState.Error(e.localizedMessage ?: "Неверный код 2FA")
             }
         }
     }
 
     fun forgotPassword(email: String, useReserveEmail: Boolean, contactSupport: Boolean) {
+        if (_uiState.value is AuthUiState.Loading) return
+        _uiState.value = AuthUiState.Loading
         viewModelScope.launch {
-            _uiState.value = AuthUiState.Loading
-            val resp = authRepo.forgotPassword(email, useReserveEmail, contactSupport)
-            if (resp.isSuccess()) {
-                _uiState.value = AuthUiState.MessageSent
-            } else {
-                _uiState.value =
-                    AuthUiState.Error(
-                        com.xyecoc.mail.data.api.ApiService.translateError(
-                            resp.message,
-                            "Ошибка отправки запроса",
-                        ),
-                    )
+            try {
+                val resp = authRepo.forgotPassword(email, useReserveEmail, contactSupport)
+                if (resp.isSuccess()) {
+                    _uiState.value = AuthUiState.MessageSent
+                } else {
+                    _uiState.value =
+                        AuthUiState.Error(
+                            ApiService.translateError(resp.message, "Ошибка отправки запроса"),
+                        )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.value = AuthUiState.Error(e.localizedMessage ?: "Ошибка отправки запроса")
             }
         }
     }
@@ -174,6 +195,8 @@ class InboxViewModel(
                 else
                     list.filter {
                         it.getDisplayName().contains(query, ignoreCase = true) ||
+                            it.fromEmail.contains(query, ignoreCase = true) ||
+                            it.to.contains(query, ignoreCase = true) ||
                             it.getDisplaySubject().contains(query, ignoreCase = true) ||
                             it.snippet.contains(query, ignoreCase = true)
                     }
@@ -198,6 +221,7 @@ class InboxViewModel(
     private val _hasMore = MutableStateFlow(false)
     val hasMore = _hasMore.asStateFlow()
     private var nextPage = 2
+    private val receivedIds = mutableSetOf<Long>()
     private var pageJob: kotlinx.coroutines.Job? = null
 
     private var refreshJob: kotlinx.coroutines.Job? = null
@@ -220,8 +244,14 @@ class InboxViewModel(
         viewModelScope.launch {
             try {
                 mailRepo.mailUpdates.collect { update ->
-                    if (update.isSuccess() || update.mails != null) {
-                        mailRepo.applySocketUpdate(update)
+                    if (update.isSuccess() || update.mails != null || update.tags != null) {
+                        try {
+                            mailRepo.applySocketUpdate(update)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // A single failed update must not stop the live subscription.
+                        }
                     }
                 }
             } catch (e: Throwable) {
@@ -232,19 +262,22 @@ class InboxViewModel(
         // Периодическое фоновое обновление раз в 30 секунд при открытом экране
         viewModelScope.launch {
             while (isActive) {
-                kotlinx.coroutines.delay(30000L)
-                mailRepo.pollFolderWithNotifications(
-                    folder = _currentFolder.value,
-                    searchText = _searchQuery.value.ifBlank { null },
-                )
+                delay(30000L)
+                try {
+                    mailRepo.pollFolderWithNotifications(
+                        folder = _currentFolder.value,
+                        searchText = _searchQuery.value.ifBlank { null },
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {}
             }
         }
 
         viewModelScope.launch {
             folders.collect { folderList ->
                 val current = _currentFolder.value
-                val isSystem =
-                    listOf("inbox", "sent", "important", "draft", "spam", "trash").contains(current)
+                val isSystem = current in MailRepository.SYSTEM_FOLDERS
                 if (!isSystem && !current.startsWith("tag:") && folderList.isNotEmpty()) {
                     if (folderList.none { it.name == current }) {
                         _currentFolder.value = "inbox"
@@ -289,6 +322,7 @@ class InboxViewModel(
         pageJob?.cancel()
         _isLoadingMore.value = false
         nextPage = 2
+        receivedIds.clear()
         _hasMore.value = false
         searchJob?.cancel()
         searchJob = null
@@ -306,7 +340,8 @@ class InboxViewModel(
                     _loadError.value =
                         response.message ?: response.error ?: "Не удалось обновить почту"
                 }
-                _hasMore.value = canLoadMore(response, 1)
+                val more = canLoadMore(response, 1, folder, query)
+                if (generation == refreshGeneration) _hasMore.value = more
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -320,16 +355,24 @@ class InboxViewModel(
         }
     }
 
-    private fun canLoadMore(response: ApiResponse<Any>, page: Int): Boolean {
-        val size = response.mails?.size ?: return false
-        if (size == 0) return false
+    private suspend fun canLoadMore(
+        response: ApiResponse<Any>, page: Int, folder: String, query: String?,
+    ): Boolean {
+        val batch = response.mails ?: return false
+        if (!receivedIds.addAll(batch.map { it.id })) return false
         val total = runCatching {
             val value = response.total ?: return@runCatching null
             if (value.isJsonObject) value.asJsonObject.get("count")?.asLong else value.asLong
         }
             .getOrNull()
-        // The website/API paginates in fixed batches of 20; there is no request limit field.
-        return if (total != null) page * 20L < total else size >= 20
+        if (total != null) {
+            val cached = if (query == null) mails.value.count { it.folder == folder } else 0
+            return maxOf(receivedIds.size, cached).toLong() < total
+        }
+        if (batch.size < com.xyecoc.mail.util.RemoteConfigManager.inboxPageSize) return false
+        // Keep a manual retry available if the extra request failed.
+        val nextIds = mailRepo.nextPageIds(folder, query, page + 1) ?: return true
+        return nextIds.any { it !in receivedIds }
     }
 
     fun loadMore() {
@@ -344,7 +387,9 @@ class InboxViewModel(
                     mailRepo.fetchMails(folder = folder, searchText = query, page = nextPage)
                 if (generation != refreshGeneration) return@launch
                 if (response.isSuccess() || response.mails != null) {
-                    _hasMore.value = canLoadMore(response, nextPage)
+                    val more = canLoadMore(response, nextPage, folder, query)
+                    if (generation != refreshGeneration) return@launch
+                    _hasMore.value = more
                     nextPage++
                     _loadError.value = null
                 } else
@@ -381,15 +426,27 @@ class InboxViewModel(
     }
 
     fun batchDelete(mailIds: List<Long>) {
+        val folder = currentFolder.value
         viewModelScope.launch {
-            mailRepo.batchDeleteMails(mailIds, folder = currentFolder.value)
+            mailRepo.batchDeleteMails(mailIds, folder = folder)
+        }
+    }
+
+    fun setRead(mailIds: List<Long>, read: Boolean) {
+        val folder = currentFolder.value
+        viewModelScope.launch {
+            for (id in mailIds.distinct()) {
+                mailRepo.performMailAction(id, "read", read, folder = folder)
+            }
         }
     }
 
     fun markAllRead() {
+        val folder = currentFolder.value
         viewModelScope.launch {
-            mailRepo.markAllRead()
-            refresh()
+            // Room publishes the local change. An immediate refresh can read the
+            // old state while the action is still waiting in the offline queue.
+            mailRepo.markAllRead(folder)
         }
     }
 }
@@ -408,6 +465,8 @@ class ReaderViewModel(
     private val _mailDetails = MutableStateFlow<MailDetails?>(null)
     val mailDetails: StateFlow<MailDetails?> = _mailDetails.asStateFlow()
 
+    fun observeTag(mailId: Long) = db?.mailDao()?.observeMailTag(mailId) ?: flowOf(null)
+
     private val _htmlContent = MutableStateFlow<String>("")
     val htmlContent: StateFlow<String> = _htmlContent.asStateFlow()
 
@@ -416,22 +475,13 @@ class ReaderViewModel(
     private val _loadError = MutableStateFlow<String?>(null)
     val loadError: StateFlow<String?> = _loadError.asStateFlow()
 
-    private val _folders = MutableStateFlow<List<com.xyecoc.mail.data.model.Folder>>(emptyList())
-    val folders: StateFlow<List<com.xyecoc.mail.data.model.Folder>> = _folders.asStateFlow()
+    val folders: StateFlow<List<Folder>> =
+        (db?.folderDao()?.getAllFolders() ?: mailRepo.getLocalFolders())
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    private val _tags = MutableStateFlow<List<com.xyecoc.mail.data.model.Tag>>(emptyList())
-    val tags: StateFlow<List<com.xyecoc.mail.data.model.Tag>> = _tags.asStateFlow()
-
-    init {
-        viewModelScope.launch {
-            (db?.folderDao()?.getAllFolders() ?: mailRepo.getLocalFolders()).collect {
-                _folders.value = it
-            }
-        }
-        viewModelScope.launch {
-            (db?.tagDao()?.getAllTags() ?: mailRepo.getLocalTags()).collect { _tags.value = it }
-        }
-    }
+    val tags: StateFlow<List<Tag>> =
+        (db?.tagDao()?.getAllTags() ?: mailRepo.getLocalTags())
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private var loadJob: kotlinx.coroutines.Job? = null
     private var loadGeneration = 0L
@@ -527,19 +577,50 @@ class ReaderViewModel(
         }
     }
 
-    fun moveToFolder(folderId: Long) {
+    private val _actionRunning = MutableStateFlow(false)
+    val actionRunning = _actionRunning.asStateFlow()
+    private val messages = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.BUFFERED)
+    val actionMessages = messages.receiveAsFlow()
+
+    private fun runMailAction(
+        success: String,
+        failure: String,
+        perform: suspend (Long) -> ApiResponse<Any>,
+    ) {
         val id = _mailDetails.value?.id ?: return
+        if (_actionRunning.value) return
+        _actionRunning.value = true
         viewModelScope.launch {
-            mailRepo.performMailAction(id, "move-to-folder", folderId)
+            try {
+                val response = perform(id)
+                val message = when {
+                    !response.isSuccess() -> ApiService.translateError(response.error ?: response.message, failure)
+                    response.message == MailRepository.QUEUED_OFFLINE -> "Нет сети. Действие выполнится после подключения"
+                    else -> success
+                }
+                if (_mailDetails.value?.id == id) messages.send(message)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                messages.send(failure)
+            } finally {
+                _actionRunning.value = false
+            }
         }
     }
 
-    fun moveToTag(tagId: Long) {
-        val id = _mailDetails.value?.id ?: return
-        viewModelScope.launch {
-            mailRepo.performMailAction(id, "move-to-tag", tagId)
+    fun moveToFolder(folderId: Long) =
+        runMailAction("Письмо перемещено", "Не удалось переместить письмо") { id ->
+            mailRepo.performMailAction(id, "move-to-folder", folderId)
         }
-    }
+
+    fun moveToTag(tagId: Long) =
+        runMailAction("Тег добавлен", "Не удалось добавить тег") { id ->
+            // Finish the short local transaction if the reader is closed right away.
+            withContext(kotlinx.coroutines.NonCancellable) {
+                mailRepo.performMailAction(id, "move-to-tag", tagId)
+            }
+        }
 
     fun markImportant() {
         val current = _mailDetails.value ?: return
@@ -550,19 +631,15 @@ class ReaderViewModel(
         }
     }
 
-    fun blockSender() {
-        val id = _mailDetails.value?.id ?: return
-        viewModelScope.launch {
+    fun blockSender() =
+        runMailAction("Отправитель заблокирован", "Не удалось заблокировать отправителя") { id ->
             mailRepo.blockSender(id)
         }
-    }
 
-    fun reportViolation(violation: String) {
-        val id = _mailDetails.value?.id ?: return
-        viewModelScope.launch {
+    fun reportViolation(violation: String) =
+        runMailAction("Жалоба отправлена", "Не удалось отправить жалобу") { id ->
             mailRepo.reportViolation(id, violation)
         }
-    }
 }
 
 data class ComposeDraftState(
@@ -582,6 +659,8 @@ class ComposeViewModel(
     private val _draft = MutableStateFlow(ComposeDraftState())
     val draft = _draft.asStateFlow()
     private var draftInitialized = false
+    var savedDraft: ComposeDraftState? = null
+        private set
 
     fun initializeDraft(recipients: String, subject: String, body: String, sender: String) {
         if (draftInitialized) return
@@ -618,6 +697,7 @@ class ComposeViewModel(
                             attachments = details.getValidAttachments(),
                             draftId = id,
                         )
+                    savedDraft = _draft.value
                     draftInitialized = true
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -662,6 +742,48 @@ class ComposeViewModel(
         _draft.update { it.copy(attachments = it.attachments.filterIndexed { i, _ -> i != index }) }
     }
 
+    private val _importing = MutableStateFlow(false)
+    val importing = _importing.asStateFlow()
+    private val _attachmentError = MutableStateFlow<String?>(null)
+    val attachmentError = _attachmentError.asStateFlow()
+
+    fun clearAttachmentError() {
+        _attachmentError.value = null
+    }
+
+    // Share intents and the file picker use the same limits. Read sequentially
+    // to keep peak memory down and keep the operation alive across rotations.
+    fun importAttachments(uris: List<Uri>) {
+        if (uris.isEmpty() || _importing.value || _isSending.value) return
+        if (!RemoteConfigManager.attachmentsEnabled) {
+            _attachmentError.value = "Добавление вложений отключено"
+            return
+        }
+        val limit = RemoteConfigManager.maxAttachmentCount
+        _importing.value = true
+        _attachmentError.value = null
+        viewModelScope.launch {
+            var failed = 0
+            try {
+                for (uri in uris.distinct()) {
+                    if (_draft.value.attachments.size >= limit) {
+                        _attachmentError.value = "Часть файлов не добавлена. Лимит вложений — $limit"
+                        break
+                    }
+                    val file = withContext(Dispatchers.IO) {
+                        MailIntentHandler.loadAttachmentFromUri(XyecocApp.instance, uri)
+                    }
+                    if (file == null) failed++ else addAttachment(file)
+                }
+                if (failed > 0 && _attachmentError.value == null) {
+                    _attachmentError.value = "Не удалось добавить файлов: $failed. Проверьте доступ и размер (до ${RemoteConfigManager.maxAttachmentSizeMb} МБ)."
+                }
+            } finally {
+                _importing.value = false
+            }
+        }
+    }
+
     private val _isSending = MutableStateFlow(false)
     val isSending: StateFlow<Boolean> = _isSending.asStateFlow()
 
@@ -674,26 +796,18 @@ class ComposeViewModel(
     private val _signatureNew = MutableStateFlow(true)
     private val _signatureReply = MutableStateFlow(true)
 
-    val aliases: StateFlow<List<AliasAddress>> =
-        settingsRepo
-            .getLocalAliases()
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
     init {
         viewModelScope.launch {
             try {
                 val prof = settingsRepo.getProfile()
-                if (!prof.signature.isNullOrBlank()) {
-                    _signature.value = prof.signature
-                }
+                if (!prof.signature.isNullOrBlank()) _signature.value = prof.signature
                 prof.sentAccess?.let { _sentAccess.value = it }
                 prof.signatureNew?.let { _signatureNew.value = it }
                 prof.signatureReply?.let { _signatureReply.value = it }
-                settingsRepo.fetchAddresses()
-            } catch (e: kotlinx.coroutines.CancellationException) {
+            } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Composing remains available when profile refresh is offline.
+                // Composing remains available when the profile is offline.
             }
         }
     }
@@ -711,7 +825,7 @@ class ComposeViewModel(
         onSuccess: () -> Unit,
         onError: (String) -> Unit,
     ) {
-        if (_isSending.value) return
+        if (_isSending.value || _importing.value) return
         if (!isDraft && _sentAccess.value == 0) {
             onError("sent_denied")
             return
@@ -926,293 +1040,240 @@ class SettingsViewModel(
             null
         }
 
-    fun saveProfile(firstName: String, lastName: String, signature: String) {
+    private fun runSettingsAction(
+        successMessage: String,
+        fallbackError: String,
+        useErrorField: Boolean = true,
+        onSuccess: (() -> Unit)? = null,
+        block: suspend () -> ApiResponse<Any>,
+    ) {
         viewModelScope.launch {
-            val resp =
-                settingsRepo.updateProfile(
-                    firstName,
-                    lastName,
-                    signature,
-                    replySig = true,
-                    newSig = true,
-                )
-            if (resp.isSuccess()) {
-                _statusMessage.value = "Профиль и подпись успешно сохранены"
-                loadAll()
-            } else {
-                _statusMessage.value =
-                    com.xyecoc.mail.data.api.ApiService.translateError(
-                        resp.message,
-                        "Ошибка сохранения профиля",
-                    )
+            try {
+                val resp = block()
+                if (resp.isSuccess()) {
+                    _statusMessage.value = successMessage
+                    onSuccess?.invoke()
+                } else {
+                    val raw = if (useErrorField) resp.message ?: resp.error else resp.message
+                    _statusMessage.value = ApiService.translateError(raw, fallbackError)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _statusMessage.value = e.localizedMessage ?: fallbackError
             }
         }
     }
 
+    fun saveProfile(firstName: String, lastName: String, signature: String) {
+        runSettingsAction(
+            successMessage = "Профиль и подпись успешно сохранены",
+            fallbackError = "Ошибка сохранения профиля",
+            useErrorField = false,
+            onSuccess = ::loadAll,
+        ) {
+            settingsRepo.updateProfile(
+                firstName,
+                lastName,
+                signature,
+                replySig = true,
+                newSig = true,
+            )
+        }
+    }
+
     fun updatePassword(oldPass: String, newPass: String, code2fa: String?) {
-        viewModelScope.launch {
-            val resp = settingsRepo.updatePassword(oldPass, newPass, code2fa)
-            _statusMessage.value =
-                if (resp.isSuccess()) "Пароль успешно изменён"
-                else
-                    com.xyecoc.mail.data.api.ApiService.translateError(
-                        resp.message,
-                        "Ошибка смены пароля",
-                    )
-            if (resp.isSuccess()) refreshSecurity()
+        runSettingsAction(
+            successMessage = "Пароль успешно изменён",
+            fallbackError = "Ошибка смены пароля",
+            useErrorField = false,
+            onSuccess = ::refreshSecurity,
+        ) {
+            settingsRepo.updatePassword(oldPass, newPass, code2fa)
         }
     }
 
     fun generate2faQr(password: String) {
         viewModelScope.launch {
-            val resp = settingsRepo.generate2faQr(password)
-            val qr = resp.getTwoFactorQrData()
-            _qrData.value = qr
-            if (qr != null) {
-                _statusMessage.value = "Ключ 2FA сгенерирован"
-            } else {
+            try {
+                val resp = settingsRepo.generate2faQr(password)
+                val qr = resp.getTwoFactorQrData()
+                _qrData.value = qr
+                if (qr != null) {
+                    _statusMessage.value = "Ключ 2FA сгенерирован"
+                } else {
+                    _statusMessage.value =
+                        if (resp.isSuccess()) "Сервер не вернул ключ 2FA. Запросите новый QR-код."
+                        else
+                            ApiService.translateError(
+                                resp.message,
+                                "Не удалось получить ключ 2FA. Проверьте пароль и повторите.",
+                            )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 _statusMessage.value =
-                    if (resp.isSuccess()) "Сервер не вернул ключ 2FA. Запросите новый QR-код."
-                    else
-                        com.xyecoc.mail.data.api.ApiService.translateError(
-                            resp.message,
-                            "Не удалось получить ключ 2FA. Проверьте пароль и повторите.",
-                        )
+                    e.localizedMessage ?: "Не удалось получить ключ 2FA. Проверьте пароль и повторите."
             }
         }
     }
 
     fun update2fa(password: String, currentCode: String) {
         viewModelScope.launch {
-            val email = runCatching { XyecocApp.instance.securePrefs.getEmail() }.getOrNull() ?: ""
-            // Call check2fa with removeAuth=false just to verify the code
-            val resp = settingsRepo.check2fa(email, password, currentCode, removeAuth = false)
-            if (resp.isSuccess()) {
-                generate2faQr(password)
-            } else {
-                _statusMessage.value =
-                    com.xyecoc.mail.data.api.ApiService.translateError(
-                        resp.message,
-                        "Неверный код 2FA",
-                    )
+            try {
+                val email = runCatching { XyecocApp.instance.securePrefs.getEmail() }.getOrNull() ?: ""
+                // Call check2fa with removeAuth=false just to verify the code
+                val resp = settingsRepo.check2fa(email, password, currentCode, removeAuth = false)
+                if (resp.isSuccess()) {
+                    generate2faQr(password)
+                } else {
+                    _statusMessage.value = ApiService.translateError(resp.message, "Неверный код 2FA")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _statusMessage.value = e.localizedMessage ?: "Неверный код 2FA"
             }
         }
     }
 
     fun enable2fa(password: String, secret: String, code: String) {
-        viewModelScope.launch {
-            val email = runCatching { XyecocApp.instance.securePrefs.getEmail() }.getOrNull() ?: ""
-            val resp = settingsRepo.verifyAndEnable2fa(email, password, secret, code)
-            if (resp.isSuccess()) {
-                _statusMessage.value = "Двухфакторная аутентификация успешно подключена!"
+        runSettingsAction(
+            successMessage = "Двухфакторная аутентификация успешно подключена!",
+            fallbackError = "Неверный код 2FA",
+            useErrorField = false,
+            onSuccess = {
                 _qrData.value = null
                 loadAll()
-            } else {
-                _statusMessage.value =
-                    com.xyecoc.mail.data.api.ApiService.translateError(
-                        resp.message,
-                        "Неверный код 2FA",
-                    )
-            }
+            },
+        ) {
+            val email = runCatching { XyecocApp.instance.securePrefs.getEmail() }.getOrNull() ?: ""
+            settingsRepo.verifyAndEnable2fa(email, password, secret, code)
         }
     }
 
     fun disable2fa(password: String, code: String) {
-        viewModelScope.launch {
+        runSettingsAction(
+            successMessage = "Двухфакторная аутентификация отключена!",
+            fallbackError = "Неверный код 2FA",
+            useErrorField = false,
+            onSuccess = ::loadAll,
+        ) {
             val email = runCatching { XyecocApp.instance.securePrefs.getEmail() }.getOrNull() ?: ""
-            val resp = settingsRepo.check2fa(email, password, code, removeAuth = true)
-            if (resp.isSuccess()) {
-                _statusMessage.value = "Двухфакторная аутентификация отключена!"
-                loadAll()
-            } else {
-                _statusMessage.value =
-                    com.xyecoc.mail.data.api.ApiService.translateError(
-                        resp.message,
-                        "Неверный код 2FA",
-                    )
-            }
+            settingsRepo.check2fa(email, password, code, removeAuth = true)
         }
     }
 
     fun setReserveEmail(password: String, email: String) {
-        viewModelScope.launch {
-            val resp = settingsRepo.setReserveEmail(password, email)
-            if (resp.isSuccess()) {
-                _statusMessage.value = "Резервный email $email успешно сохранен"
-                loadAll()
-            } else {
-                _statusMessage.value =
-                    com.xyecoc.mail.data.api.ApiService.translateError(
-                        resp.message,
-                        "Ошибка сохранения email",
-                    )
-            }
+        runSettingsAction(
+            successMessage = "Резервный email $email успешно сохранен",
+            fallbackError = "Ошибка сохранения email",
+            useErrorField = false,
+            onSuccess = ::loadAll,
+        ) {
+            settingsRepo.setReserveEmail(password, email)
         }
     }
 
     fun deleteOrCancelAccount(password: String) {
-        viewModelScope.launch {
-            val resp = settingsRepo.deleteOrCancelAccount(password)
-            if (resp.isSuccess()) {
-                _statusMessage.value = "Статус аккаунта успешно обновлен"
-                loadAll()
-            } else {
-                _statusMessage.value =
-                    com.xyecoc.mail.data.api.ApiService.translateError(
-                        resp.message,
-                        "Ошибка изменения статуса",
-                    )
-            }
+        runSettingsAction(
+            successMessage = "Статус аккаунта успешно обновлен",
+            fallbackError = "Ошибка изменения статуса",
+            useErrorField = false,
+            onSuccess = ::loadAll,
+        ) {
+            settingsRepo.deleteOrCancelAccount(password)
         }
     }
 
     fun createFolder(name: String) {
-        viewModelScope.launch {
-            val resp = settingsRepo.createFolder(name)
-            _statusMessage.value =
-                if (resp.isSuccess()) {
-                    "Папка \"$name\" успешно создана"
-                } else {
-                    com.xyecoc.mail.data.api.ApiService.translateError(
-                        resp.message ?: resp.error,
-                        "Ошибка создания папки",
-                    )
-                }
+        runSettingsAction(
+            successMessage = "Папка \"$name\" успешно создана",
+            fallbackError = "Ошибка создания папки",
+        ) {
+            settingsRepo.createFolder(name)
         }
     }
 
     fun editFolder(id: Long, name: String, from: String, contains: String) {
-        viewModelScope.launch {
-            val resp = settingsRepo.editFolder(id, name, from, contains)
-            _statusMessage.value =
-                if (resp.isSuccess()) {
-                    "Папка \"$name\" обновлена"
-                } else {
-                    com.xyecoc.mail.data.api.ApiService.translateError(
-                        resp.message ?: resp.error,
-                        "Ошибка обновления папки",
-                    )
-                }
+        runSettingsAction(
+            successMessage = "Папка \"$name\" обновлена",
+            fallbackError = "Ошибка обновления папки",
+        ) {
+            settingsRepo.editFolder(id, name, from, contains)
         }
     }
 
     fun deleteFolder(id: Long) {
-        viewModelScope.launch {
-            val resp = settingsRepo.deleteFolder(id)
-            _statusMessage.value =
-                if (resp.isSuccess()) {
-                    "Папка удалена"
-                } else {
-                    com.xyecoc.mail.data.api.ApiService.translateError(
-                        resp.message ?: resp.error,
-                        "Ошибка удаления папки",
-                    )
-                }
+        runSettingsAction(
+            successMessage = "Папка удалена",
+            fallbackError = "Ошибка удаления папки",
+        ) {
+            settingsRepo.deleteFolder(id)
         }
     }
 
     fun createTag(name: String, color: String) {
-        viewModelScope.launch {
-            val resp = settingsRepo.createTag(name, color)
-            _statusMessage.value =
-                if (resp.isSuccess()) {
-                    "Тег \"$name\" успешно создан"
-                } else {
-                    com.xyecoc.mail.data.api.ApiService.translateError(
-                        resp.message ?: resp.error,
-                        "Ошибка создания тега",
-                    )
-                }
+        runSettingsAction(
+            successMessage = "Тег \"$name\" успешно создан",
+            fallbackError = "Ошибка создания тега",
+        ) {
+            settingsRepo.createTag(name, color)
         }
     }
 
     fun editTag(id: Long, name: String, color: String, from: String, contains: String) {
-        viewModelScope.launch {
-            val resp = settingsRepo.editTag(id, name, color, from, contains)
-            _statusMessage.value =
-                if (resp.isSuccess()) {
-                    "Тег \"$name\" обновлен"
-                } else {
-                    com.xyecoc.mail.data.api.ApiService.translateError(
-                        resp.message ?: resp.error,
-                        "Ошибка обновления тега",
-                    )
-                }
+        runSettingsAction(
+            successMessage = "Тег \"$name\" обновлен",
+            fallbackError = "Ошибка обновления тега",
+        ) {
+            settingsRepo.editTag(id, name, color, from, contains)
         }
     }
 
     fun deleteTag(id: Long) {
-        viewModelScope.launch {
-            val resp = settingsRepo.deleteTag(id)
-            _statusMessage.value =
-                if (resp.isSuccess()) {
-                    "Тег удален"
-                } else {
-                    com.xyecoc.mail.data.api.ApiService.translateError(
-                        resp.message ?: resp.error,
-                        "Ошибка удаления тега",
-                    )
-                }
+        runSettingsAction(
+            successMessage = "Тег удален",
+            fallbackError = "Ошибка удаления тега",
+        ) {
+            settingsRepo.deleteTag(id)
         }
     }
 
     fun createFilter(from: String, contains: String, folderId: Long?, action: String) {
-        viewModelScope.launch {
-            val resp = settingsRepo.createFilter(from, contains, folderId, action)
-            _statusMessage.value =
-                if (resp.isSuccess()) {
-                    "Правило фильтрации успешно добавлено"
-                } else {
-                    com.xyecoc.mail.data.api.ApiService.translateError(
-                        resp.message ?: resp.error,
-                        "Ошибка добавления правила",
-                    )
-                }
+        runSettingsAction(
+            successMessage = "Правило фильтрации успешно добавлено",
+            fallbackError = "Ошибка добавления правила",
+        ) {
+            settingsRepo.createFilter(from, contains, folderId, action)
         }
     }
 
     fun deleteFilter(id: Long) {
-        viewModelScope.launch {
-            val resp = settingsRepo.deleteFilter(id)
-            _statusMessage.value =
-                if (resp.isSuccess()) {
-                    "Правило фильтрации удалено"
-                } else {
-                    com.xyecoc.mail.data.api.ApiService.translateError(
-                        resp.message ?: resp.error,
-                        "Ошибка удаления правила",
-                    )
-                }
+        runSettingsAction(
+            successMessage = "Правило фильтрации удалено",
+            fallbackError = "Ошибка удаления правила",
+        ) {
+            settingsRepo.deleteFilter(id)
         }
     }
 
     fun createAlias(email: String) {
-        viewModelScope.launch {
-            val resp = settingsRepo.createAlias(email)
-            _statusMessage.value =
-                if (resp.isSuccess()) {
-                    "Алиас \"$email\" успешно добавлен"
-                } else {
-                    com.xyecoc.mail.data.api.ApiService.translateError(
-                        resp.message ?: resp.error,
-                        "Ошибка добавления алиаса",
-                    )
-                }
+        runSettingsAction(
+            successMessage = "Алиас \"$email\" успешно добавлен",
+            fallbackError = "Ошибка добавления алиаса",
+        ) {
+            settingsRepo.createAlias(email)
         }
     }
 
     fun deleteAlias(id: Long) {
-        viewModelScope.launch {
-            val resp = settingsRepo.deleteAlias(id)
-            _statusMessage.value =
-                if (resp.isSuccess()) {
-                    "Алиас удален"
-                } else {
-                    com.xyecoc.mail.data.api.ApiService.translateError(
-                        resp.message ?: resp.error,
-                        "Ошибка удаления алиаса",
-                    )
-                }
+        runSettingsAction(
+            successMessage = "Алиас удален",
+            fallbackError = "Ошибка удаления алиаса",
+        ) {
+            settingsRepo.deleteAlias(id)
         }
     }
 

@@ -48,6 +48,7 @@ data class PendingAction(
 
 enum class ActionType {
     MAIL_ACTION,
+    ASSIGN_TAG,
     BATCH_DELETE,
     MARK_ALL_READ,
     SEND_MAIL,

@@ -21,6 +21,9 @@ import com.xyecoc.mail.ui.components.*
 import com.xyecoc.mail.ui.viewmodel.SupportViewModel
 import com.xyecoc.mail.util.ExternalLinks
 
+private val TICKET_TYPES =
+    listOf("question" to "Вопрос", "bug" to "Ошибка", "payment" to "Оплата")
+
 @Composable
 fun SupportScreen(onNavigateBack: () -> Unit, viewModel: SupportViewModel = viewModel()) {
     val feedbacks by viewModel.feedbacks.collectAsStateWithLifecycle()
@@ -162,7 +165,7 @@ fun SupportScreen(onNavigateBack: () -> Unit, viewModel: SupportViewModel = view
         )
     if (create)
         ModalBottomSheet(
-            onDismissRequest = { create = false },
+            onDismissRequest = { if (!sending) create = false },
             sheetState = sheetState,
             containerColor = MaterialTheme.colorScheme.surface,
         ) {
@@ -176,10 +179,9 @@ fun SupportScreen(onNavigateBack: () -> Unit, viewModel: SupportViewModel = view
             ) {
                 Text("Чем можем помочь?", style = MaterialTheme.typography.headlineMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("question" to "Вопрос", "bug" to "Ошибка", "payment" to "Оплата")
-                        .forEach { (value, title) ->
-                            FilterChip(type == value, { type = value }, label = { Text(title) })
-                        }
+                    TICKET_TYPES.forEach { (value, title) ->
+                        FilterChip(type == value, { type = value }, label = { Text(title) })
+                    }
                 }
                 OutlinedTextField(
                     subject,

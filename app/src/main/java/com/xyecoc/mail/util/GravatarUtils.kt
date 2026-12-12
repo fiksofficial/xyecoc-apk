@@ -1,37 +1,53 @@
 package com.xyecoc.mail.util
 
-import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
 import com.xyecoc.mail.XyecocApp
 import java.net.URLEncoder
+import java.security.MessageDigest
 
 object GravatarUtils {
-    
-    private val cache = ConcurrentHashMap<String, String>()
 
-    fun getUrl(rawEmail: String?): String {
+    private const val MAX_CACHE_ENTRIES = 500
+    private val cacheLock = Any()
+    private val cache = object : LinkedHashMap<String, String>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean {
+            return size > MAX_CACHE_ENTRIES
+        }
+    }
+
+    fun clearCache() = synchronized(cacheLock) {
+        cache.clear()
+    }
+
+    fun getUrl(rawEmail: String?): String = getUrl(rawEmail,
+        runCatching { XyecocApp.instance.securePrefs.getAvatarProvider() }.getOrDefault("gravatar"),
+    )
+
+    internal fun getUrl(rawEmail: String?, provider: String): String {
         if (!RemoteConfigManager.avatarsEnabled) return ""
         if (rawEmail.isNullOrBlank()) return ""
-        
+
         // Extract email if it's in the format "Name <email@domain.com>"
-        val email = if (rawEmail.contains("<") && rawEmail.contains(">")) {
-            rawEmail.substringAfter("<").substringBefore(">")
+        val email = if (rawEmail.contains('<') && rawEmail.contains('>')) {
+            rawEmail.substringAfter('<').substringBefore('>')
         } else {
             rawEmail
         }
-        
-        val safeEmail = email.trim().lowercase()
+
+        val trimmedEmail = email.trim()
+        val safeEmail = trimmedEmail.lowercase()
         if (safeEmail.isBlank()) return ""
-        
-        val provider = XyecocApp.instance.securePrefs.getAvatarProvider()
+
+        if (provider == "local") return ""
         val cacheKey = "$provider:$safeEmail"
-        
-        return cache.getOrPut(cacheKey) {
-            val md5 = MessageDigest.getInstance("MD5")
-            val bytes = md5.digest(safeEmail.toByteArray(Charsets.UTF_8))
-            val hash = bytes.joinToString("") {
-                it.toUByte().toString(16).padStart(2, '0')
-            }
+
+        synchronized(cacheLock) {
+            cache[cacheKey]?.let { return it }
+        }
+
+        val url = if (provider == "ui_avatars") {
+            "https://ui-avatars.com/api/?name=${URLEncoder.encode(trimmedEmail, "UTF-8")}&background=random"
+        } else {
+            val hash = md5Hex(safeEmail)
             when (provider) {
                 "identicon" -> "https://www.gravatar.com/avatar/$hash?d=identicon"
                 "monsterid" -> "https://www.gravatar.com/avatar/$hash?d=monsterid"
@@ -43,9 +59,27 @@ object GravatarUtils {
                 "dicebear_bottts" -> "https://api.dicebear.com/7.x/bottts/png?seed=$hash"
                 "dicebear_adventurer" -> "https://api.dicebear.com/7.x/adventurer/png?seed=$hash"
                 "dicebear_fun-emoji" -> "https://api.dicebear.com/7.x/fun-emoji/png?seed=$hash"
-                "ui_avatars" -> "https://ui-avatars.com/api/?name=${URLEncoder.encode(email.trim(), "UTF-8")}&background=random"
                 else -> "https://www.gravatar.com/avatar/$hash?d=404"
             }
         }
+
+        synchronized(cacheLock) {
+            cache[cacheKey] = url
+        }
+        return url
     }
+
+    private fun md5Hex(input: String): String {
+        val bytes = MessageDigest.getInstance("MD5").digest(input.toByteArray(Charsets.UTF_8))
+        val hexChars = CharArray(bytes.size * 2)
+        val digits = HEX_DIGITS
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            hexChars[i * 2] = digits[v ushr 4]
+            hexChars[i * 2 + 1] = digits[v and 0x0F]
+        }
+        return String(hexChars)
+    }
+
+    private val HEX_DIGITS = "0123456789abcdef".toCharArray()
 }

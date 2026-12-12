@@ -14,17 +14,25 @@ object FirebaseUserHelper {
     private const val TAG = "FirebaseUserHelper"
     const val TOPIC_ALL_USERS = "all_users"
     const val TOPIC_ALL = "all"
+    private val LEGACY_TOPIC_REGEX = Regex("[^a-zA-Z0-9-_.~%]")
+    private val HEX_DIGITS = "0123456789abcdef".toCharArray()
 
     fun sanitizeEmailForTopic(email: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
-            .digest(email.trim().lowercase().toByteArray())
-        return digest.joinToString("") { "%02x".format(it) }
+            .digest(email.trim().lowercase().toByteArray(Charsets.UTF_8))
+        val hex = CharArray(digest.size * 2)
+        for (i in digest.indices) {
+            val v = digest[i].toInt() and 0xFF
+            hex[i * 2] = HEX_DIGITS[v ushr 4]
+            hex[i * 2 + 1] = HEX_DIGITS[v and 0x0F]
+        }
+        return String(hex)
     }
 
     private fun legacyTopicForEmail(email: String): String = email.trim().lowercase()
         .replace("@", "_at_")
         .replace(".", "_")
-        .replace(Regex("[^a-zA-Z0-9-_.~%]"), "_")
+        .replace(LEGACY_TOPIC_REGEX, "_")
         .take(100)
 
     fun syncUser(context: Context) {
@@ -65,8 +73,9 @@ object FirebaseUserHelper {
             analytics.logEvent(FirebaseAnalytics.Event.LOGIN, bundle)
 
             // 3. FCM Topics for targeted notifications
-            val topicUser = "user_" + sanitizeEmailForTopic(cleanEmail)
-            val topicAccount = "account_" + sanitizeEmailForTopic(cleanEmail)
+            val emailHash = sanitizeEmailForTopic(cleanEmail)
+            val topicUser = "user_$emailHash"
+            val topicAccount = "account_$emailHash"
 
             val messaging = FirebaseMessaging.getInstance()
             val legacyTopic = legacyTopicForEmail(cleanEmail)
@@ -96,8 +105,9 @@ object FirebaseUserHelper {
         try {
             val emailToUnsub = previousEmail ?: XyecocApp.instance.securePrefs.getEmail()
             if (!emailToUnsub.isNullOrBlank()) {
-                val topicUser = "user_" + sanitizeEmailForTopic(emailToUnsub)
-                val topicAccount = "account_" + sanitizeEmailForTopic(emailToUnsub)
+                val emailHash = sanitizeEmailForTopic(emailToUnsub)
+                val topicUser = "user_$emailHash"
+                val topicAccount = "account_$emailHash"
                 val legacyTopic = legacyTopicForEmail(emailToUnsub)
                 val messaging = FirebaseMessaging.getInstance()
                 messaging.unsubscribeFromTopic(topicUser)
@@ -132,9 +142,10 @@ object FirebaseUserHelper {
             XyecocApp.instance.securePrefs.saveFcmToken(token)
             val email = XyecocApp.instance.securePrefs.getEmail()
             if (!email.isNullOrBlank()) {
+                val emailHash = sanitizeEmailForTopic(email)
                 val messaging = FirebaseMessaging.getInstance()
-                messaging.subscribeToTopic("user_" + sanitizeEmailForTopic(email))
-                messaging.subscribeToTopic("account_" + sanitizeEmailForTopic(email))
+                messaging.subscribeToTopic("user_$emailHash")
+                messaging.subscribeToTopic("account_$emailHash")
                 messaging.subscribeToTopic(TOPIC_ALL_USERS)
             }
         } catch (e: Exception) {
